@@ -221,7 +221,43 @@ export class Coordinator {
     for(const item of Object.values(this.state.parent.modelTimes||{}))if(item.activeSince){item.activeMs=elapsed(item,this.state.updatedAt||item.activeSince);delete item.activeSince;}
     this.state.parent.status='idle';this.persist();
   }
-  persist(){this.state.updatedAt=Date.now();this.state.config=this.config;atomicJson(this.file,this.state);this.changed();}
+  persist(patch={}){
+    const next={...this.state,...patch,updatedAt:Date.now(),config:this.config};
+    atomicJson(this.file,next);Object.assign(this.state,next);this.changed();
+  }
+  // One in-process coordinator owns this run. Only its tool bindings supply the author.
+  handoff(author,{action,kind,to,replyTo,questionId,text,before}){
+    if(this.closed)throw new Error('Coordinator is closed');
+    const member=id=>typeof id==='string'&&(id==='main'||Object.hasOwn(this.state.jobs,id));
+    if(!member(author))throw new Error('Unknown handoff author');
+    const records=this.state.handoffs??[];
+    if(action==='inbox'){
+      if([kind,to,replyTo,text].some(v=>v!==undefined))throw new Error('inbox accepts only questionId or before');
+      if(questionId!==undefined){
+        const q=records.find(r=>r.id===questionId&&r.kind==='ask'&&(r.from===author||r.to===author));
+        if(!q||before!==undefined)throw new Error('Use a question ID from your own exchange, without before');
+        return {entries:[q,...records.filter(r=>r.replyTo===q.id)]};
+      }
+      if(before!==undefined&&(!Number.isSafeInteger(before)||before<1))throw new Error('Invalid inbox cursor');
+      const mine=records.filter(r=>r.to===author),end=before===undefined?mine.length:Math.min(before-1,mine.length);
+      const start=Math.max(0,end-16);
+      return {entries:mine.slice(start,end),...(start?{before:start+1}:{})};
+    }
+    if(action!=='post'||questionId!==undefined||before!==undefined)throw new Error('Use post for a directed ask or confirm');
+    const note=typeof text==='string'?text.trim():'';
+    if(!note||note.length>600)throw new Error('Provide 1–600 characters of handoff text');
+    if(kind==='ask'&&replyTo===undefined){
+      if(!member(to)||to===author)throw new Error('Recipient must be main or another task in this parent session');
+    }else if(kind==='confirm'&&to===undefined){
+      const q=records.find(r=>r.kind==='ask'&&r.id===replyTo);
+      if(!q||q.to!==author)throw new Error('Only the addressed recipient may confirm a known question');
+      const prior=records.find(r=>r.replyTo===q.id);
+      if(prior){if(prior.text===note)return prior;throw new Error('Question already answered; ask a new question to clarify');}
+      to=q.from;
+    }else throw new Error('Directed ask requires to; directed confirm requires only replyTo');
+    const entry={id:(kind==='ask'?'q-':'r-')+crypto.randomUUID(),at:Date.now(),kind,from:author,to,...(replyTo?{replyTo}:{}),text:note};
+    this.persist({handoffs:[...records,entry]});return entry;
+  }
   updateParent(model,usage,status,byModel){
     const parent=this.state.parent,now=Date.now();
     parent.modelTimes??={};
@@ -337,7 +373,7 @@ export class Coordinator {
       j.environment=await verifyWorkerEnvironment(j,root,signal);
       signal.throwIfAborted();
       this.persist();
-      const result=await this.runner(j,{root,signal,control:a,onProgress:progress});
+      const result=await this.runner(j,{root,signal,control:a,onProgress:progress,handoff:input=>{signal.throwIfAborted();return this.handoff(j.id,input);}});
       if(signal.aborted)throw new Error(String(signal.reason||'Cancelled'));
       progress(result);clearTimeout(timeout);
       if(result.report?.status==='blocked'){j.status='blocked';j.reason=result.report.summary;return;}

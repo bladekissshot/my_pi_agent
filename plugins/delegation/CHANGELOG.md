@@ -2,9 +2,12 @@
 
 ## Unreleased
 
-- Guide projects without Git or an initial commit through repository URL input and a confirmed local baseline before delegation starts.
-- Reuse existing remotes/identity, preserve local files while importing remote history, and never push automatically.
-- Add `/delegation repo`, cancellation and non-interactive setup guidance, repository tests, and SDK coverage of the setup-to-worker flow.
+- Add pull-only, session-scoped questions and evidence-bearing replies to `team_board`; ordinary Markdown notes and task review are unchanged.
+
+- Automatically initialize a local Git repository and first baseline when enabling AUTO, without URL, identity or confirmation prompts; Git is still required, a remote is not.
+- Keep existing committed repositories and dirty/staged files untouched; use command-scoped fallback identity for the initial baseline without changing Git identity configuration.
+- Keep remote import opt-in via `/delegation repo <url>` with confirmation, preserve local files and never push; default local preparation never contacts an existing origin.
+- Cover headless and repeated local preparation, concurrent requests and the zero-dialog setup-to-worker flow.
 - Make the SDK fixture acceptance command portable to Windows.
 
 ## 0.1.0 - 2026-11-09

@@ -34,7 +34,7 @@ const server=http.createServer(async(req,res)=>{
     // Spend longer working than the separate validation budget, without racing Git startup on Windows.
     await new Promise(r=>setTimeout(r,2500));
   }
-  const reportStep=longWorker?51:boardWorker?2:1;
+  const reportStep=longWorker?51:boardWorker?3:1;
   const sawGoal=JSON.stringify(body.messages).includes('Deliver fixture milestone');
   if(JSON.stringify(body.system).includes('Unresponsive worker')||JSON.stringify(body.messages).includes('unresponsive-fixture-goal')){
     await new Promise(r=>res.once('close',r));return;
@@ -57,7 +57,7 @@ const server=http.createServer(async(req,res)=>{
   }else if(step<=reportStep){
     const report=blocked||step===reportStep;
     const name=report?'worker_report':longWorker?'read':boardWorker?'team_board':'write';
-    const input=longWorker&&!report?{path:'hello.txt'}:boardWorker&&!report?(step===0?{action:'read'}:{action:'post',kind:'confirm',text:sawGoal?'main: confirmed fixture milestone against hello.txt':'goal was not visible'}):report?{status:blocked?'blocked':'submitted',summary:blocked?'Missing a required API decision':'Ready for review',evidence:['Fixture execution']}:{path:outOfScope?'outside.txt':'hello.txt',content:'hello\n'};
+    const input=longWorker&&!report?{path:'hello.txt'}:boardWorker&&!report?(step===0?{action:'read'}:step===1?{action:'post',kind:'ask',to:'main',text:'Which fixture milestone?'}:{action:'post',kind:'confirm',text:sawGoal?'main: confirmed fixture milestone against hello.txt':'goal was not visible'}):report?{status:blocked?'blocked':'submitted',summary:blocked?'Missing a required API decision':'Ready for review',evidence:['Fixture execution']}:{path:outOfScope?'outside.txt':'hello.txt',content:'hello\n'};
     send('content_block_start',{index:0,content_block:{type:'tool_use',id:'call-'+requests.length,name,input:{}}});
     send('content_block_delta',{index:0,delta:{type:'input_json_delta',partial_json:JSON.stringify(input)}});
     send('content_block_stop',{index:0});
@@ -75,7 +75,6 @@ atomicJson(path.join(agentDir,'auth.json'),{});
 // Simulate an existing installation; its obsolete turn limit must not stop the worker.
 atomicJson(path.join(agentDir,'pi-delegation','config.json'),{...DEFAULTS,execModel:'fixture/worker',execThinking:'off',maxTurns:6});
 const cwd=path.join(root,'repo');fs.mkdirSync(cwd);fs.writeFileSync(path.join(cwd,'hello.txt'),'before\n');
-const remote=path.join(root,'remote.git');fs.mkdirSync(remote);await git(['init','--bare','-q'],remote);
 const runtime=await ModelRuntime.create({modelsPath:path.join(agentDir,'models.json'),authPath:path.join(agentDir,'auth.json'),allowModelNetwork:false});
 const settings=SettingsManager.inMemory({});
 const loader=new DefaultResourceLoader({cwd,agentDir,settingsManager:settings,noExtensions:true,additionalExtensionPaths:[repositoryRoot],disabledBuiltinExtensions:['mcp','codemode'],noSkills:true,noContextFiles:true,noPromptTemplates:true,noThemes:true});
@@ -84,10 +83,10 @@ const {session,extensionsResult}=await createAgentSession({cwd,agentDir,modelRun
 const widgets=[],errors=[];
 try{
   assert.equal(extensionsResult.errors.length,0,JSON.stringify(extensionsResult.errors));
-  let cancelUrl=true,confirmBaseline=false,setupInputs=0,setupConfirmations=0;
+  let setupInputs=0,setupConfirmations=0;
   const ui={...session.extensionRunner.getUIContext(),setWidget:(key,lines)=>widgets.push({key,lines}),setStatus:()=>{},notify:(msg,kind)=>{if(kind==='error')errors.push(msg);},
-    input:async title=>{setupInputs++;return cancelUrl?undefined:title.includes('地址')?remote:title.includes('邮箱')?'test@example.invalid':'Test';},
-    confirm:async()=>{setupConfirmations++;return confirmBaseline;},
+    input:async()=>{setupInputs++;return undefined;},
+    confirm:async()=>{setupConfirmations++;return false;},
   };
   await session.bindExtensions({mode:'rpc',uiContext:ui,onError:e=>errors.push(e.message)});
   assert(widgets.some(w=>w.key==='Delegation · 任务树'));assert(!session.getActiveToolNames().includes('delegate_task'));
@@ -104,18 +103,20 @@ try{
   const latest=await settingsBridge.snapshot();
   await settingsBridge.execute({action:'apply',patch:{maxConcurrent:4,taskTimeoutMs:600000,panel:true},revision:latest.revision});
   const beforeAuto=await settingsBridge.snapshot();
-  await assert.rejects(settingsBridge.execute({action:'apply',patch:{mode:'auto',maxConcurrent:3},revision:beforeAuto.revision}));
-  assert.equal((await settingsBridge.snapshot()).revision,beforeAuto.revision,'cancelled repository setup applies nothing');
-  assert(!session.getActiveToolNames().includes('delegate_task'));assert(!fs.existsSync(path.join(cwd,'.git')));
-  cancelUrl=false;
-  await session.prompt('/delegation auto');assert(!session.getActiveToolNames().includes('delegate_task'));assert(!fs.existsSync(path.join(cwd,'.git')));
-  confirmBaseline=true;
-  const readyConfig=await settingsBridge.snapshot();
-  await settingsBridge.execute({action:'apply',patch:{mode:'auto'},revision:readyConfig.revision});
+  assert.equal(beforeAuto.repositoryReady,false);
+  assert(!fs.existsSync(path.join(cwd,'.git')),'reading and editing preferences never initializes Git');
+  const readyConfig=await settingsBridge.execute({action:'apply',patch:{mode:'auto'},revision:beforeAuto.revision});
+  assert.equal(readyConfig.repositoryReady,true);
   assert(session.getActiveToolNames().includes('delegate_task'));
-  assert(setupInputs>=3);assert.equal(setupConfirmations,2);
   assert.equal(await git(['show','HEAD:hello.txt'],cwd),'before');
-  assert.equal(await git(['ls-remote',remote],cwd),'','setup did not publish');
+  assert.equal(await git(['remote'],cwd),'','local setup creates no remote');
+  const baseline=await git(['rev-parse','HEAD'],cwd);
+  await session.prompt('/delegation off');
+  await session.prompt('/delegation repo');
+  await session.prompt('/delegation auto');
+  assert(session.getActiveToolNames().includes('delegate_task'));
+  assert.equal(await git(['rev-parse','HEAD'],cwd),baseline,'repeated activation reuses the baseline');
+  assert.equal(setupInputs,0);assert.equal(setupConfirmations,0);
   assert.equal(requests.length+mainCalls,0,'setup did not call a model');
   const c=globalThis[Symbol.for('pi-delegation/controllers/v1')].get(session.sessionId);assert(c);
   const notices=[],originalNotify=c.notify;c.notify=j=>notices.push(j.id);
@@ -130,8 +131,8 @@ try{
   assert(fs.existsSync(path.join(cwd,'TeamBoard.MD')));assert(!fs.existsSync(path.join(subdir,'TeamBoard.MD')));
   const unprepared=path.join(root,'unprepared');fs.mkdirSync(unprepared);
   const setupResult=await tool.execute('needs-setup',{...input,environment:{...input.environment,expectedRepoRoot:unprepared}},undefined,undefined,{...ctx,cwd:unprepared,hasUI:false});
-  assert.equal(setupResult.isError,true);assert.equal(setupResult.details.setupRequired,true);
-  assert.equal(Object.keys(c.state.jobs).length,0,'setup guidance does not create a blocked task');
+  assert.equal(setupResult.isError,true);assert.equal(setupResult.details.environmentRejected,true);
+  assert.equal(Object.keys(c.state.jobs).length,0,'mismatched task roots must be rejected before initialization');
   assert(!fs.existsSync(path.join(unprepared,'.git')));
   const wrongRepo=path.join(root,'other-repo');fs.mkdirSync(wrongRepo);await git(['init','-q'],wrongRepo);
   const mismatch=await tool.execute('wrong-repository',{...input,environment:{...input.environment,expectedRepoRoot:wrongRepo}},undefined,undefined,ctx);
@@ -175,6 +176,13 @@ try{
   assert(!fs.existsSync(path.join(peer.cwd,'TeamBoard.MD')));
   const response=await board.execute('review-board',{action:'read'},undefined,undefined,ctx);
   assert(response.content[0].text.includes(`${session.sessionId}/${peer.id} | confirm | main: confirmed fixture milestone against hello.txt`));
+  const callBoard=async input=>(await board.execute('directed',input,undefined,undefined,ctx)).details.handoff;
+  const {entries:[question]}=await callBoard({action:'inbox'});
+  assert.equal(question.from,peer.id);assert.equal(question.text,'Which fixture milestone?');
+  const answer=await callBoard({action:'post',kind:'confirm',replyTo:question.id,text:'hello.txt:1 is the fixture.'});
+  assert.equal(answer.to,peer.id);assert.equal(peer.status,'review','confirmation does not accept or wake a task');
+  assert.deepEqual((await callBoard({action:'inbox',questionId:question.id})).entries,[question,answer]);
+  assert(!response.content[0].text.includes(question.text),'directed questions never leak to project notes');
   const steer=session.extensionRunner.getToolDefinition('delegate_steer');assert(session.getActiveToolNames().includes('delegate_steer'));
   const controlled=await tool.execute('controlled',{...input,title:'Steer fixture',kind:'analysis',acceptance:[{description:'Read only',expected:'No code changes'}]},undefined,undefined,ctx);
   const taskId=controlled.details.taskId,j=c.state.jobs[taskId];

@@ -71,7 +71,7 @@ export async function runWorker(task: any, options: any) {
   manager.appendCustomEntry('pi-delegation:worker',{parentId,taskId:task.id,model:task.model,specHash:task.specHash});
   const result=await createAgentSession({cwd:task.cwd,agentDir,modelRuntime:runtime,model,thinkingLevel:task.config.thinking,settingsManager:settings,resourceLoader:loader,sessionManager:manager,
     tools:task.spec.kind==='analysis'?['read','grep','find','ls',boardToolName,'worker_report']:['read','bash','edit','write','grep','find','ls',boardToolName,'worker_report'],
-    customTools:[teamBoardTool(()=>({root,session:parentId,author:task.id})),{
+    customTools:[teamBoardTool(()=>({root,session:parentId,author:task.id,handoff:options.handoff})),{
       name:'worker_report',label:'Submit task report',description:'Submit an implementation for review, or report a blocking spec gap. This does not accept the task.',
       parameters:Type.Object({status:Type.Union([Type.Literal('submitted'),Type.Literal('blocked')]),summary:Type.String(),evidence:Type.Array(Type.String())}),
       async execute(_id:any,input:any){report={...input,at:Date.now()};return {content:[{type:'text',text:'Report recorded. Finish now; the main model will review it.'}],details:{}};},

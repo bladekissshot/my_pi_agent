@@ -71,31 +71,19 @@ try {
   assert.deepEqual(await runFiles(), [], 'opening/saving defaults never starts a session');
 
   await panel.getByRole('button', { name: '当前会话', exact: true }).click();
-  await panel.getByLabel('委派模式').selectOption('auto');
-  await timeoutField.fill('120');
-  await panel.getByRole('button', { name: '应用到当前会话' }).click();
-  const dialog = page.getByRole('dialog', { name: '当前项目尚未准备 Git 仓库，请提供仓库地址' });
-  await dialog.waitFor();
-  assert.equal(await panel.isVisible(), false, 'configuration panel cannot cover native confirmation');
-  await dialog.getByRole('button', { name: '取消', exact: true }).click();
-  await panel.getByRole('alert').waitFor();
-  let files = await runFiles(); assert.equal(files.length, 1);
-  const firstFile = files[0], firstId = firstFile.replace(/\.json$/, '');
-  assert.equal((await readRun(firstFile)).config.mode, 'off');
-  assert.equal((await readRun(firstFile)).config.taskTimeoutMs, 90000, 'cancelled form applies no partial budget');
-  page.once('dialog', dialog => dialog.accept());
-  await panel.getByRole('button', { name: '刷新', exact: true }).click();
-  await page.waitForFunction(() => document.querySelector('.delegation-panel select[aria-label="委派模式"]')?.value === 'off');
-
-  // Establish a local test baseline without a remote or any model, then exercise real AUTO activation.
-  const git = args => execFileSync('git', args, { cwd: project, stdio: 'pipe', windowsHide: true });
-  git(['init', '-q']); git(['config', 'user.name', 'Test']); git(['config', 'user.email', 'test@example.invalid']);
-  git(['add', 'hello.txt']); git(['commit', '-qm', 'fixture baseline']);
+  await assert.rejects(fs.stat(path.join(project, '.git')), { code: 'ENOENT' });
   await panel.getByLabel('委派模式').selectOption('auto');
   await panel.getByLabel('并发上限（1–8）').fill('2');
   await timeoutField.fill('120');
   await panel.getByRole('button', { name: '应用到当前会话' }).click();
   await panel.getByText('已应用。现有任务保留创建时的模型和预算。').waitFor();
+  assert.equal(await page.getByRole('dialog').count(), 0, 'local preparation needs no dialog');
+  const files = await runFiles(); assert.equal(files.length, 1);
+  const firstFile = files[0], firstId = firstFile.replace(/\.json$/, '');
+  const git = args => execFileSync('git', args, { cwd: project, stdio: 'pipe', windowsHide: true }).toString().trim();
+  assert.equal(git(['show', 'HEAD:hello.txt']), 'fixture');
+  assert.equal(git(['remote']), '', 'AUTO never adds a remote');
+  assert.equal(git(['rev-list', '--count', 'HEAD']), '1');
   const live = await readRun(firstFile);
   assert.equal(live.config.mode, 'auto'); assert.equal(live.config.taskTimeoutMs, 120000); assert.equal(live.config.maxConcurrent, 2);
   assert.deepEqual(await readDefaults(), defaults);
@@ -126,7 +114,7 @@ try {
   assert(layout.width <= 390 && layout.scrollWidth <= layout.clientWidth + 1 && layout.page <= layout.viewport + 1, JSON.stringify(layout));
   assert.equal(modelCalls, 0, 'configuration must not consume model calls');
   assert.deepEqual(errors, []);
-  const result = { result: 'PASS', modelCalls, scenarios: ['defaults without session', 'native Git cancellation without partial save', 'AUTO tool activation', 'session/default isolation', 'reopen unsent session', 'fresh composer OFF', 'desktop/mobile layout'], layout };
+  const result = { result: 'PASS', modelCalls, scenarios: ['defaults without session', 'automatic local Git baseline without dialogs or remotes', 'AUTO tool activation', 'session/default isolation', 'reopen unsent session', 'fresh composer OFF', 'desktop/mobile layout'], layout };
   await fs.writeFile(path.join(artifacts, 'result.json'), JSON.stringify(result, null, 2));
   console.log(JSON.stringify(result, null, 2));
 } catch (error) {

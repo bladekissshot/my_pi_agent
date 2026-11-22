@@ -78,7 +78,7 @@ export function validateRepositoryUrl(value) {
 async function remoteBranch(root, url) {
   let refs;
   try { refs = await command(root, ['ls-remote', '--symref', '--', url, 'HEAD', 'refs/heads/*']); }
-  catch { throw new Error('无法读取这个仓库。请确认地址存在、Git 认证已配置，再重新运行 /delegation auto。'); }
+  catch { throw new Error('无法读取这个仓库。请确认地址存在、Git 认证已配置，再重新运行 /delegation repo <仓库地址>。'); }
   const branches = refs.split('\n').map(line => line.match(/^[0-9a-f]+\t(refs\/heads\/[^\s]+)$/)?.[1]).filter(Boolean);
   const symbolic = refs.match(/^ref: (refs\/heads\/[^\s]+)\tHEAD$/m)?.[1];
   return symbolic && branches.includes(symbolic) ? symbolic :
@@ -102,36 +102,34 @@ function canRestore(root, relative) {
 async function initialize(cwd, ui, suppliedUrl) {
   const repo = await inspectRepository(cwd);
   if (repo.ready) return repo;
-  if (!ui?.input || !ui?.confirm) throw new Error('请在 Pi CLI 或 Pi Web 中运行 /delegation repo，提供仓库地址并完成本地基线准备后重试。');
-  let url = suppliedUrl || repo.origin;
-  if (!url) url = await ui.input('当前项目尚未准备 Git 仓库，请提供仓库地址', 'https://github.com/用户名/仓库名.git');
-  if (!url?.trim()) throw new RepositorySetupCancelled();
-  url = validateRepositoryUrl(url);
-  if (repo.origin && repo.origin !== url) throw new Error('当前仓库已有不同的 origin；请先确认项目地址，不会自动覆盖现有远程配置。');
-  const branch = await remoteBranch(repo.root, url);
-  const name = await optionalConfig(repo.root, 'user.name') || await ui.input('创建首次本地提交需要 Git 用户名', '你的 Git 用户名');
-  if (!name?.trim()) throw new RepositorySetupCancelled();
-  const email = await optionalConfig(repo.root, 'user.email') || await ui.input('创建首次本地提交需要 Git 邮箱', 'you@example.com');
-  if (!email?.trim()) throw new RepositorySetupCancelled();
-  if (/[\r\n\0<>]/.test(name + email)) throw new Error('Git 用户名或邮箱格式无效。');
-  const entries = fs.readdirSync(repo.root).filter(p => p !== '.git');
-  const confirmed = await ui.confirm('准备 Git 仓库并创建本地基线', [
-    `项目：${repo.root}`, `仓库：${url}`,
-    branch ? '将读取远程分支，补充本地缺少的文件；同名路径保留本地内容。' : '远程仓库尚无分支，将创建首次本地提交。',
-    `当前目录：${entries.slice(0, 30).join('、') || '空目录'}${entries.length > 30 ? '……' : ''}`,
-    '将按 .gitignore 提交当前文件作为子任务基线；没有 .gitignore 时创建常见依赖、环境文件和私钥的忽略规则。请先确认忽略范围。',
-    '只修改本地仓库，不推送到远程。准备完成后即可继续委派。',
-  ].join('\n'));
-  if (!confirmed) throw new RepositorySetupCancelled();
-  // Recheck after the dialog: another session or the user may have initialized it.
+  // AUTO prepares only a local baseline. An existing origin is not permission to fetch it.
+  const url = suppliedUrl === undefined ? undefined : validateRepositoryUrl(suppliedUrl);
+  let branch;
+  if (url) {
+    if (repo.origin && repo.origin !== url) throw new Error('当前仓库已有不同的 origin；请先确认项目地址，不会自动覆盖现有远程配置。');
+    if (!ui?.confirm) throw new Error('导入远程仓库需要确认，请在 Pi CLI 或 Pi Web 中运行 /delegation repo <仓库地址>。本地准备无需地址或确认。');
+    branch = await remoteBranch(repo.root, url);
+    const entries = fs.readdirSync(repo.root).filter(p => p !== '.git');
+    const confirmed = await ui.confirm('准备 Git 仓库并创建本地基线', [
+      `项目：${repo.root}`, `仓库：${url}`,
+      branch ? '将读取远程分支，补充本地缺少的文件；同名路径保留本地内容。' : '远程仓库尚无分支，将创建首次本地提交。',
+      `当前目录：${entries.slice(0, 30).join('、') || '空目录'}${entries.length > 30 ? '……' : ''}`,
+      '将按 .gitignore 提交当前文件作为子任务基线；没有 .gitignore 时创建常见依赖、环境文件和私钥的忽略规则。请先确认忽略范围。',
+      '只修改本地仓库，不推送到远程。准备完成后即可继续委派。',
+    ].join('\n'));
+    if (!confirmed) throw new RepositorySetupCancelled();
+  }
+  // Recheck after asynchronous inspection/dialogs: another session may have initialized it.
   const latest = await inspectRepository(cwd);
   if (latest.ready) return latest;
   if (fs.realpathSync(latest.root) !== fs.realpathSync(repo.root)) throw new Error('项目所属仓库已发生变化，请重新确认仓库准备。');
-  if (latest.origin && latest.origin !== url) throw new Error('仓库地址已被其他会话修改，请重试。');
+  if (url && latest.origin && latest.origin !== url) throw new Error('仓库地址已被其他会话修改，请重试。');
   if (!latest.initialized) await command(repo.root, ['init', '-b', 'main']);
-  if (!latest.origin) await command(repo.root, ['remote', 'add', 'origin', url]);
-  if (!await optionalConfig(repo.root, 'user.name')) await command(repo.root, ['config', '--local', 'user.name', name.trim()]);
-  if (!await optionalConfig(repo.root, 'user.email')) await command(repo.root, ['config', '--local', 'user.email', email.trim()]);
+  if (url && !latest.origin) await command(repo.root, ['remote', 'add', 'origin', url]);
+  // Do not persist an invented user identity in local or global Git configuration.
+  const identity = [];
+  if (!await optionalConfig(repo.root, 'user.name')) identity.push('-c', 'user.name=Pi Delegation');
+  if (!await optionalConfig(repo.root, 'user.email')) identity.push('-c', 'user.email=pi-delegation@localhost');
   let parent;
   if (branch) {
     await command(repo.root, ['fetch', '--no-tags', 'origin', branch]);
@@ -152,7 +150,7 @@ async function initialize(cwd, ui, suppliedUrl) {
   catch (error) { if (error.code !== 'EEXIST') throw error; }
   await command(repo.root, ['add', '--all', '--', '.']);
   const tree = await command(repo.root, ['write-tree']);
-  const head = await command(repo.root, ['commit-tree', tree, ...(parent ? ['-p', parent] : []), '-m', 'Prepare project baseline for Pi delegation']);
+  const head = await command(repo.root, [...identity, 'commit-tree', tree, ...(parent ? ['-p', parent] : []), '-m', 'Prepare project baseline for Pi delegation']);
   // Publish the initial ref only once the complete baseline is ready; never reset an existing commit.
   await command(repo.root, ['update-ref', 'HEAD', head, '']);
   return { ...await inspectRepository(cwd), created: true };
