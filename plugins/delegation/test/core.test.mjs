@@ -17,7 +17,7 @@ async function fixture(t,runner,config={}){
 function submit(c,changes={},environment={}){
   return c.submit(spec({...changes,environment:{expectedRepoRoot:c.cwd,requiredFiles:['hello.txt'],...environment}}));
 }
-async function done(c,id){await c.wait([id],5000);assert.equal(c.active.has(id),false,'task completed within budget');return c.state.jobs[id];}
+async function done(c,id){await c.wait([id],30000);assert.equal(c.active.has(id),false,`task did not finish: ${c.state.jobs[id].status}`);return c.state.jobs[id];}
 test('spec rejects empty contracts and unbounded/escaping paths',()=>{
   for(const s of [{},spec({goal:'vague'}),spec({acceptance:[]}),spec({allowedPaths:['../x']}),spec({allowedPaths:['*']}),spec({allowedPaths:['src/../x']}),spec({allowedPaths:['.git/config']}),spec({acceptance:[{description:'manual',expected:'works'}]})])assert.throws(()=>validateSpec(s));
   assert.equal(validateSpec(spec()).title,'Update greeting');
@@ -112,11 +112,14 @@ test('concurrency cap, independent check, review gate and accepted dependencies'
   },{maxConcurrent:2});
   try{
     const a=await submit(c),b=await submit(c),dep=await submit(c,{dependencies:[a.id]});
-    assert.equal(dep.status,'waiting');assert.throws(()=>c.review(a.id,'accept','Evidence of an unvalidated result'),/validated/);
+    assert.equal(dep.status,'waiting');await assert.rejects(c.review(a.id,'accept','Evidence of an unvalidated result'),/validated/);
     await done(c,a.id);await done(c,b.id);assert.equal(peak,2);assert.equal(dep.status,'waiting');
-    assert.equal(a.validation[0].code,0);c.review(a.id,'accept','Reviewed fixture diff and verified exact output with the acceptance command.');
+    assert.equal(a.validation[0].code,0);assert.equal(await git(['show','HEAD:hello.txt'],c.cwd),'before');
+    const evidence='Reviewed fixture diff and verified exact output with the acceptance command.';
+    await assert.rejects(c.review(a.id,'accept',evidence),/not integrated/);
+    await c.review(a.id,'merge',evidence);assert.equal(dep.status,'waiting');await c.review(a.id,'accept',evidence);
     await done(c,dep.id);assert.equal(dep.status,'review');assert.equal(a.status,'accepted');
-    assert.equal(fs.readFileSync(path.join(c.cwd,'hello.txt'),'utf8'),'before\n','parent checkout untouched');
+    assert.equal(fs.readFileSync(path.join(c.cwd,'hello.txt'),'utf8'),'hello');assert.equal(dep.base,a.deliveryCommit);
   }finally{gate.resolve();}
 });
 test('out-of-scope writes and failed validation become blocked',async t=>{
@@ -132,7 +135,7 @@ test('acceptance command changing scope is detected after validation',async t=>{
 test('worker blocker blocks dependents and never self-accepts',async t=>{
   const c=await fixture(t,async()=>({report:{status:'blocked',summary:'Missing contract decision',evidence:[]}}));
   const a=await submit(c),b=await submit(c,{dependencies:[a.id]});await done(c,a.id);assert.equal(a.status,'blocked');assert.equal(b.status,'blocked');
-  assert.throws(()=>c.review(a.id,'accept','Cannot approve missing implementation'),/validated/);
+  await assert.rejects(c.review(a.id,'accept','Cannot approve missing implementation'),/validated/);
 });
 test('abort propagates and prevents validation',async t=>{
   const c=await fixture(t,async (_,{signal})=>{await new Promise(r=>{if(signal.aborted)r();else signal.addEventListener('abort',r,{once:true});});return submitted;});

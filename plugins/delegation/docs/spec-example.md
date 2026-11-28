@@ -27,6 +27,6 @@
 
 替换 `expectedRepoRoot` 为你实际用 Git 查到的项目根目录；它必须与父会话的仓库一致。`requiredFiles` 只列已提交且开工前必须存在的文件。若只允许从某个提交开工，可填完整的 `expectedBase`；由前置任务推进 HEAD 时可省略。
 
-插件验证后进入待验收。主模型读取 `delegate_status` 中的工作树和检查输出，审查 diff，集成并测试后，以具体证据调用 `delegate_review`。依赖后继任务需要先把前置成果集成并提交到父仓库，再验收放行。
+插件验证后进入待验收。主模型读取 `delegate_status` 中的 `base`、`deliveryCommit` 和检查输出，审查 `git diff <base>..<deliveryCommit>`，以证据调用 `delegate_review` 的 `merge`。在父分支测试集成结果后再 `accept`，依赖才放行。
 
 只读调查使用同一执行模型，将 kind 设为 analysis，并明确唯一事实来源和缺少信息时的阻塞条件；可以只有人工验收标准。

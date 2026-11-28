@@ -1,7 +1,9 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
-import { spawn } from 'node:child_process';
+import { git, gitPaths, run } from './commands.mjs';
+import { prepareWorkspace, stageDelivery, publishDelivery, mergeDelivery, integrated, checkParent } from './workspace.mjs';
+export { git, run };
 
 export const TERMINAL = new Set(['accepted', 'blocked', 'failed', 'cancelled', 'interrupted']);
 export const BUSY = new Set(['running', 'validating', 'reporting']);
@@ -149,27 +151,6 @@ export function allowedPath(relative, selectors) {
     return new RegExp('^'+pattern+'$').test(relative);
   });
 }
-export function run(command,args,{cwd,timeoutMs=30000,signal,shell=false}={}) {
-  return new Promise((resolve,reject)=>{
-    if(signal?.aborted){resolve({code:-1,stdout:'',stderr:'',timedOut:false,aborted:true});return;}
-    const p=spawn(command,args,{cwd,shell,detached:process.platform!=='win32',windowsHide:true,stdio:['ignore','pipe','pipe']});
-    let out='',err='',timedOut=false;
-    const cap=(a,b)=>(a+b).slice(-48000);
-    p.stdout.on('data',b=>out=cap(out,b));p.stderr.on('data',b=>err=cap(err,b));
-    const send=sig=>{try{if(process.platform==='win32')p.kill(sig);else if(p.pid)process.kill(-p.pid,sig);}catch{}};
-    let killTimer;
-    const kill=()=>{send('SIGTERM');killTimer??=setTimeout(()=>send('SIGKILL'),1500);killTimer.unref();};
-    const timer=setTimeout(()=>{timedOut=true;kill();},timeoutMs);timer.unref();
-    const abort=()=>kill(); signal?.addEventListener('abort',abort,{once:true});
-    if(signal?.aborted)kill();
-    const cleanup=()=>{clearTimeout(timer);signal?.removeEventListener('abort',abort);};
-    p.on('error',e=>{cleanup();reject(e);});
-    p.on('close',(code)=>{cleanup();resolve({code:code??-1,stdout:out,stderr:err,timedOut,aborted:signal?.aborted===true});});
-  });
-}
-export async function git(args,cwd) {
-  const r=await run('git',args,{cwd});if(r.code!==0)throw new Error(r.stderr.trim()||r.stdout.trim()||'Git command failed');return r.stdout.trim();
-}
 export function elapsed(node, now=Date.now()) {return (node.activeMs||0)+(node.activeSince?now-node.activeSince:0);}
 const states={off:'关闭',idle:'待命',running:'运行',validating:'验证',reporting:'正在取报告',paused:'待主模型决定',queued:'排队',waiting:'等待依赖',review:'待验收',accepted:'已验收',blocked:'阻塞',failed:'失败',cancelled:'取消',interrupted:'中断'};
 const marks={running:'●',validating:'◉',review:'◇',accepted:'✓',blocked:'!',failed:'×',interrupted:'!',queued:'○',waiting:'○'};
@@ -287,8 +268,14 @@ export class Coordinator {
     signal?.throwIfAborted();
     if(this.closed||this.config.mode!=='auto')throw new Error('Delegation was disabled before submission');
     for(const dep of spec.dependencies)if(!this.state.jobs[dep])throw new Error(`Unknown dependency ${dep}`);
+    const ref=await run('git',['symbolic-ref','-q','HEAD'],{cwd:root,signal});
+    if(![0,1].includes(ref.code)||ref.aborted||ref.timedOut)throw new TaskEnvironmentError('Could not identify the parent branch');
+    const targetRef=ref.code===0?ref.stdout.trim():null;
+    if(!targetRef&&spec.kind==='implementation')throw new TaskEnvironmentError('Dispatch implementation tasks from a named parent branch, not detached HEAD');
+    signal?.throwIfAborted();
+    if(this.closed||this.config.mode!=='auto')throw new Error('Delegation was disabled before submission');
     const id='t-'+crypto.randomUUID().slice(0,8);
-    const task={id,model,spec,specHash:crypto.createHash('sha256').update(JSON.stringify(spec)).digest('hex'),status:'queued',usage:blankUsage(),activeMs:0,createdAt:Date.now(),config:{thinking:this.config.execThinking,timeoutMs:this.config.taskTimeoutMs}};
+    const task={id,model,spec,targetRef,specHash:crypto.createHash('sha256').update(JSON.stringify(spec)).digest('hex'),status:'queued',usage:blankUsage(),activeMs:0,createdAt:Date.now(),config:{thinking:this.config.execThinking,timeoutMs:this.config.taskTimeoutMs}};
     this.state.jobs[id]=task;
     atomicJson(path.join(this.dir,'specs',this.state.sessionId,id+'.json'),{id,hash:task.specHash,spec});
     this.persist();this.pump();return task;
@@ -353,8 +340,7 @@ export class Coordinator {
   }
   async execute(j,controller){
     const signal=controller.signal,a=this.active.get(j.id);
-    let validationTimeout;
-    const timeout=setTimeout(()=>{if(!signal.aborted&&j.status==='running')this.checkpoint(j,'Worker hit the work-slice deadline without a delivery');},Math.min(MAX_WORK_SLICE_MS,this.handoffAfterMs));timeout.unref();
+    let validationTimeout,timeout;
     const progress=patch=>{if(!this.closed){Object.assign(j,patch,patch.usage?{usage:addUsage({...patch.usage},j.reportUsage)}:{});this.persist();}};
     try{
       if(!j.spec.environment)throw new TaskEnvironmentError('Task has no verified environment; submit a new task.');
@@ -365,14 +351,15 @@ export class Coordinator {
         j.branch=`pi-delegation/${j.id}`;
         j.cwd=path.join(path.dirname(root),path.basename(root)+'-pi-workers',j.id);
         fs.mkdirSync(path.dirname(j.cwd),{recursive:true});
-        if(signal.aborted)throw new Error('Cancelled before worker start');
-        await git(['worktree','add','-b',j.branch,j.cwd,j.base],root);j.worktreeReady=true;
+        if(j.targetRef&&await git(['symbolic-ref','-q','HEAD'],root)!==j.targetRef)throw new TaskEnvironmentError('Parent branch changed since dispatch; resubmit on the intended branch');
+        j.checkout=await prepareWorkspace(j,root,signal,activity=>progress({activity}));j.worktreeReady=true;
       }
       signal.throwIfAborted();
       delete j.environment;
       j.environment=await verifyWorkerEnvironment(j,root,signal);
       signal.throwIfAborted();
       this.persist();
+      timeout=setTimeout(()=>{if(!signal.aborted&&j.status==='running')this.checkpoint(j,'Worker hit the work-slice deadline without a delivery');},Math.min(MAX_WORK_SLICE_MS,this.handoffAfterMs));timeout.unref();
       const result=await this.runner(j,{root,signal,control:a,onProgress:progress,handoff:input=>{signal.throwIfAborted();return this.handoff(j.id,input);}});
       if(signal.aborted)throw new Error(String(signal.reason||'Cancelled'));
       progress(result);clearTimeout(timeout);
@@ -381,6 +368,9 @@ export class Coordinator {
       j.status='validating';this.persist();
       validationTimeout=setTimeout(()=>controller.abort('Validation time budget exceeded'),j.config.timeoutMs);validationTimeout.unref();
       await this.checkScope(j);
+      // Older paused tasks did not pin a parent branch: keep their manual integration contract.
+      const writes=j.spec.kind==='implementation'&&!!j.targetRef;
+      const tree=writes?await stageDelivery(j,signal):null;
       j.validation=[];
       for(const check of j.spec.acceptance){
         if(!check.command){j.validation.push({...check,manual:true});continue;}
@@ -390,6 +380,12 @@ export class Coordinator {
       }
       await this.checkScope(j);
       signal.throwIfAborted();
+      if(writes){
+        if(await stageDelivery(j,signal)!==tree)throw new Error('Validation changed the delivery tree; refusing to publish untested contents');
+        const staged=await gitPaths(['diff-tree','-r','--no-renames','--name-only','-z',j.base,tree],j.cwd);
+        if(staged.some(p=>!allowedPath(p,j.spec.allowedPaths)))throw new Error('Staged changes outside spec; refusing to publish');
+        j.deliveryCommit=await publishDelivery(j,tree,signal);j.changedFiles=staged;
+      }
       j.status='review';j.reason='执行检查已完成，等待主模型审查 diff、集成与验收。';
     }catch(e){if(!a.checkpoint&&!this.closed){j.status=signal.aborted?'cancelled':'blocked';j.reason=String(signal.reason||e.message);if(!signal.aborted&&e instanceof TaskEnvironmentError)j.blockedBy='environment';}}
     finally{
@@ -399,10 +395,9 @@ export class Coordinator {
     }
   }
   async checkScope(j){
-    const diff=await run('git',['diff','--name-only','-z',j.base],{cwd:j.cwd});
-    const extra=await run('git',['ls-files','--others','--exclude-standard','-z'],{cwd:j.cwd});
-    if(diff.code||extra.code)throw new Error('Could not inspect worker diff');
-    j.changedFiles=[...new Set((diff.stdout+extra.stdout).split('\0').filter(Boolean))];
+    const diff=await gitPaths(['diff','--no-renames','--name-only','-z',j.base],j.cwd);
+    const extra=await gitPaths(['ls-files','--others','--exclude-standard','-z'],j.cwd);
+    j.changedFiles=[...new Set([...diff,...extra])];
     const outside=j.changedFiles.filter(p=>!allowedPath(p,j.spec.allowedPaths));
     if(outside.length)throw new Error('Changes outside spec: '+outside.join(', '));
     if(j.spec.kind==='analysis'&&j.changedFiles.length)throw new Error('Analysis worker changed tracked/untracked files');
@@ -413,12 +408,19 @@ export class Coordinator {
     if(!this.closed)this.notify(j);
     this.pump();
   }
-  review(id,decision,evidence){
+  async review(id,decision,evidence){
     const j=this.state.jobs[id];if(!j)throw new Error('Unknown task');
-    if(decision==='accept'){
+    if(decision==='accept'||decision==='merge'){
       if(j.status!=='review')throw new Error('Only a submitted, validated task can be accepted');
       if(typeof evidence!=='string'||evidence.trim().length<20)throw new Error('Record concrete diff/integration/acceptance evidence');
-      j.status='accepted';j.reason='主模型已验收';j.reviewEvidence=evidence;
+      if(decision==='merge'){
+        if(!j.deliveryCommit)throw new Error('No validated branch delivery to merge');
+        await mergeDelivery(j,this.cwd);j.mergeEvidence=evidence;
+        j.reason='已合入父分支，等待主模型验证集成结果并验收。';
+      }else{
+        if(j.deliveryCommit&&!(await integrated(j,await checkParent(j,this.cwd))))throw new Error('Reviewed commit is not integrated; merge it before acceptance');
+        j.status='accepted';j.reason='主模型已验收';j.reviewEvidence=evidence;
+      }
     }else if(decision==='block'){
       if(BUSY.has(j.status)||j.status==='paused')throw new Error('Stop the task through the active controller before blocking');
       j.status='blocked';j.reason=text(evidence,'block reason');

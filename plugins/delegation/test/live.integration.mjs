@@ -43,8 +43,9 @@ async function verifyStandard(c){
   assert.equal(a.status,'review',a.reason);assert.equal(b.status,'review',b.reason);assert.equal(blocked.status,'blocked',blocked.reason);
   for(const [job,letter] of [[a,'A'],[b,'B']]){
     assert.equal(fs.readFileSync(path.join(job.cwd,`greeting-${letter}.txt`),'utf8'),`hello ${letter}\n`);assert.equal(job.validation[0].code,0);assert(job.usage.total>0);
-    c.review(job.id,'accept','Reviewed the isolated fixture diff and independently verified exact greeting bytes. This disposable fixture requires no integration.');
+    await c.review(job.id,'merge','Reviewed the isolated fixture diff and independently verified exact greeting bytes.');
+    assert.equal(fs.readFileSync(path.join(cwd,`greeting-${letter}.txt`),'utf8'),`hello ${letter}\n`);
+    await c.review(job.id,'accept','Verified exact greeting bytes after local branch integration.');
   }
-  assert.equal(fs.existsSync(path.join(cwd,'greeting-A.txt')),false);
   console.log('LIVE INTEGRATION PASSED');
 }

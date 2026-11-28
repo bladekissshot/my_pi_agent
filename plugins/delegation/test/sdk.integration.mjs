@@ -151,7 +151,7 @@ try{
   assert.notEqual(ja.sessionId,jb.sessionId);assert.notEqual(ja.sessionId,session.sessionId);
   assert.equal(requests.filter(r=>r.affinity===ja.sessionId).length,2);assert(requests.every(r=>r.affinity));
   assert.equal(notices.length,2);assert.equal(fs.readFileSync(path.join(cwd,'hello.txt'),'utf8'),'before\n');
-  const bad=await tool.execute('bad',{...input,title:'Scope guard'},undefined,undefined,ctx);await c.wait([bad.details.taskId],10000);
+  const bad=await tool.execute('bad',{...input,title:'Scope guard'},undefined,undefined,ctx);await c.wait([bad.details.taskId],30000);
   const jbad=c.state.jobs[bad.details.taskId];assert.equal(jbad.status,'blocked');assert(!fs.existsSync(path.join(jbad.cwd,'outside.txt')));
   c.configure({taskTimeoutMs:2000}); // Only starts when the work has been submitted.
   const long=await tool.execute('long',{...input,title:'Long investigation fixture',kind:'analysis',acceptance:[{description:'Read only',expected:'Submit findings'}]},undefined,undefined,ctx);
@@ -206,6 +206,11 @@ try{
   await c.wait([notifying.id],10000);await prompting;
   assert.equal(mainCalls-previousMain,2,'completion is consumed during active turn, without a late follow-up turn');
   assert(session.sessionManager.getEntries().some(e=>e.type==='custom_message'&&e.customType==='pi-delegation-result'));
+  const review=session.extensionRunner.getToolDefinition('delegate_review');
+  const decide=decision=>review.execute(decision,{taskId:ja.id,decision,evidence:'Reviewed pinned greeting diff and independently checked the expected bytes.'},undefined,undefined,ctx);
+  assert.equal(await git(['show',`${ja.deliveryCommit}:hello.txt`],cwd),'hello');
+  await decide('merge');assert.equal(ja.status,'review');assert.equal(await git(['rev-parse','HEAD'],cwd),ja.deliveryCommit);
+  await decide('accept');assert.equal(ja.status,'accepted');
   await session.prompt('/delegation off');assert(!session.getActiveToolNames().includes('delegate_task'));
   assert(!session.getActiveToolNames().includes('team_board'));assert(!session.getActiveToolNames().includes('delegate_steer'));
   assert.equal(errors.length,0,JSON.stringify(errors));

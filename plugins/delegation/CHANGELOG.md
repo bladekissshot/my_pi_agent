@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Prefer native copy-on-write for isolated task branches from a rolling committed seed, with ordinary Git fallback and a separate cancellable 15-minute setup budget. Validated implementations now have pinned delivery commits; only the main agent explicitly merges locally, tests integration and accepts.
+
 - Add pull-only, session-scoped questions and evidence-bearing replies to `team_board`; ordinary Markdown notes and task review are unchanged.
 
 - Automatically initialize a local Git repository and first baseline when enabling AUTO, without URL, identity or confirmation prompts; Git is still required, a remote is not.
