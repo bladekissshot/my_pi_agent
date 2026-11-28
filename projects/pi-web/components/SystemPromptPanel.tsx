@@ -2,8 +2,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import type { PromptBinding, PromptTemplate } from "pi-prompt-manager";
-
-type Translate = (key: string, params?: Record<string, string | number>) => string;
+import type { Translate } from "@/lib/i18n/types";
 
 interface Props {
   loading: boolean;
