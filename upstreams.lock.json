@@ -6,11 +6,12 @@
       "remote": "upstream-pi",
       "url": "https://github.com/earendil-works/pi.git",
       "prefix": "projects/pi",
-      "ref": "v1.5.2",
-      "commit": "b4afdddf44e059c67ccf5097e5317d913521b470",
+      "ref": "2126569de40d5595dd3f41f7af126001f04c1de0",
+      "commit": "2126569de40d5595dd3f41f7af126001f04c1de0",
       "snapshotCommits": [
         "7d44d5554b48b839f17bc7de805a0e5466792b06",
-        "b50176f4f1ab34b7c003cd0fdca2b5f3edca348f"
+        "b50176f4f1ab34b7c003cd0fdca2b5f3edca348f",
+        "6c00d25d819862f0b864f466ae0580e8aa92a882"
       ]
     },
     "pi-web": {
