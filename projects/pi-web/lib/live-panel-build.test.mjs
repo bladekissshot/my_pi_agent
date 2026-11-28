@@ -1,0 +1,35 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { loadGeneration } from './live-panel-build.ts';
+import { runPanelAction } from './live-panel-worker.ts';
+
+test('published generations are immutable across nested edits and invalid candidates', async t => {
+  const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'live-panel-')));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  const web = path.join(root, 'web'); await fs.mkdir(web);
+  const write = (name, value) => fs.writeFile(path.join(web, name), value);
+  await write('panel.tsx', 'export default () => <span>first</span>');
+  await write('action.ts', `import {version} from './helper';export default async ({delay})=>{await new Promise(r=>setTimeout(r,delay));return version}`);
+  await write('helper.ts', 'export const version="one"');
+  const one = (await loadGeneration(root, '1')).good;
+  assert.ok(one);
+  const oldCall = runPanelAction(one.action, { delay: 200 });
+  await write('helper.ts', 'export const version="two"');
+  const two = (await loadGeneration(root, '1')).good;
+  assert.equal(one.ui, two.ui); assert.notEqual(one.revision, two.revision);
+  assert.equal(await runPanelAction(two.action, { delay: 0 }), 'two');
+  assert.equal(await oldCall, 'one');
+  await write('config.json', '{"nested":');
+  const invalid = await loadGeneration(root, '1');
+  assert.ok(invalid.error); assert.equal(invalid.good, two);
+  await write('config.json', '{"new":true}');
+  const fixed = await loadGeneration(root, '1');
+  assert.equal(fixed.error, undefined); assert.deepEqual(fixed.good.config, {new:true});
+  assert.equal(fixed.good.ui, two.ui);
+  await write('panel.tsx', 'import secret from "../outside.json";export default () => secret');
+  const outside = await loadGeneration(root, '1');
+  assert.match(outside.error, /Missing panel file/); assert.equal(outside.good, fixed.good);
+});

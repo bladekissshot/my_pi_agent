@@ -72,7 +72,9 @@ switch (task) {
   case 'build-web':
     if (!await fs.stat(path.join(root, 'projects/pi/packages/coding-agent/dist/index.js')).catch(() => null)) throw new Error('Run build:pi first.');
     await linkPiPackages();
-    run(process.execPath, ['--max-old-space-size=16384', 'node_modules/next/dist/bin/next', 'build', '--webpack'], path.join(root, 'projects/pi-web'));
+    // This release keeps the full checkout and dependencies for `next start`.
+    run(process.execPath, ['--max-old-space-size=16384', 'node_modules/next/dist/bin/next', 'build', '--webpack'],
+      path.join(root, 'projects/pi-web'), { env: { PI_WEB_LOCAL_FULL_TREE_BUILD: '1' } });
     break;
   case 'test':
     for (const folder of ['plugins/prompt-manager', 'plugins/delegation']) npm(['test'], path.join(root, folder));
@@ -81,7 +83,7 @@ switch (task) {
     break;
   case 'check-web':
     run(process.execPath, ['node_modules/typescript/bin/tsc', '--noEmit'], path.join(root, 'projects/pi-web'));
-    run(process.execPath, ['node_modules/eslint/bin/eslint.js', 'components/SystemPromptPanel.tsx', 'components/DelegationPanel.tsx', 'lib/delegation-settings.ts', 'app/api/delegation/route.ts', 'components/AppShell.tsx', 'components/ChatWindow.tsx', 'components/ApplicationSettings.tsx', 'lib/local-refresh.ts', 'app/api/local-refresh/route.ts', 'hooks/useAgentSession.ts', 'next.config.ts', 'lib/prompt-manager.ts', 'lib/rpc-manager.ts', 'lib/default-cwd.ts', 'lib/allowed-roots.ts', 'app/api/prompts/route.ts', 'app/api/agent/new/route.ts'], path.join(root, 'projects/pi-web'));
+    run(process.execPath, ['node_modules/eslint/bin/eslint.js', 'components/SystemPromptPanel.tsx', 'components/LivePluginPanel.tsx', 'components/PluginPanels.tsx', 'lib/delegation-settings.ts', 'app/api/delegation/route.ts', 'components/AppShell.tsx', 'components/ChatWindow.tsx', 'components/ApplicationSettings.tsx', 'lib/local-refresh.ts', 'app/api/local-refresh/route.ts', 'hooks/useAgentSession.ts', 'next.config.ts', 'lib/prompt-manager.ts', 'lib/rpc-manager.ts', 'lib/default-cwd.ts', 'lib/allowed-roots.ts', 'app/api/prompts/route.ts', 'app/api/agent/new/route.ts'], path.join(root, 'projects/pi-web'));
     break;
   default: throw new Error('Use bootstrap, build-pi, build-web, test, check-web or link-pi.');
 }

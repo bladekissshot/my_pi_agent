@@ -3,15 +3,12 @@
 import { useEffect, useRef, useState } from "react";
 import type { DelegationAction, DelegationConfig, DelegationSnapshot } from "pi-delegation/settings";
 import type { DelegationSettingsResponse } from "@/lib/delegation-settings";
-import { useI18n } from "@/hooks/useI18n";
-import { ConfigButton, ConfigField, ConfigSwitch } from "./SettingsUi";
+import { ConfigButton, ConfigField, ConfigSwitch, useI18n } from "@pi-web/panel";
 
 interface Props {
   sessionId: string | null;
   onAction: (request: DelegationAction) => Promise<DelegationSnapshot>;
   getSessionId: () => string | null;
-  onManagePlugins: () => void;
-  onClose: (restoreFocus: boolean) => void;
 }
 
 type Draft = Omit<DelegationConfig, "maxConcurrent" | "taskTimeoutMs"> & {
@@ -24,8 +21,11 @@ function toDraft(config: DelegationConfig): Draft {
   return { ...rest, maxConcurrent: String(config.maxConcurrent), timeoutSeconds: String(taskTimeoutMs / 1000) };
 }
 
-export function DelegationPanel({ sessionId, onAction, getSessionId, onManagePlugins, onClose }: Props) {
-  const { t } = useI18n();
+export default function DelegationPanel({ sessionId, onAction, getSessionId }: Props) {
+  const { t, locale } = useI18n();
+  const labels = locale === 'zh-CN' ? { reload: '重载插件代码', hint: '空闲时重载本会话的扩展；不中断其他会话，不重启 Web。', busy: '主任务或子任务运行中，请结束后再重载。', failed: '未验证到新加载的插件代码；请检查扩展错误后重试。', done: '插件代码已重载', changed: '源码有更新' }
+    : locale === 'zh-TW' ? { reload: '重新載入外掛程式碼', hint: '閒置時重新載入此工作階段的擴充功能，不重啟 Web。', busy: '請等待主工作及子工作完成。', failed: '無法驗證新載入的程式碼，請檢查擴充功能錯誤。', done: '外掛程式碼已重新載入', changed: '原始碼有更新' }
+    : { reload: 'Reload plugin code', hint: 'Reload the extensions of this idle session, without restarting Web or other sessions.', busy: 'Wait for the current turn and background tasks to finish.', failed: 'Could not verify the reloaded code. Check extension errors and retry.', done: 'Plugin code reloaded', changed: 'Source changed' };
   const [data, setData] = useState<DelegationSettingsResponse | null>(null);
   const [scope, setScope] = useState<"session" | "defaults">("session");
   const [draft, setDraft] = useState<Draft | null>(null);
@@ -36,7 +36,6 @@ export function DelegationPanel({ sessionId, onAction, getSessionId, onManagePlu
   const mounted = useRef(false);
   const pending = useRef(false);
   const readRequest = useRef<AbortController | null>(null);
-  const panelRef = useRef<HTMLElement | null>(null);
 
   async function refresh(target: "session" | "defaults", id?: string | null) {
     readRequest.current?.abort();
@@ -66,16 +65,6 @@ export function DelegationPanel({ sessionId, onAction, getSessionId, onManagePlu
     // AppShell keys the panel by the displayed chat; switching chats discards only an unsaved draft.
   }, [sessionId, getSessionId]);
 
-  useEffect(() => {
-    const escape = (event: KeyboardEvent) => {
-      if (event.key !== "Escape" || event.defaultPrevented || event.isComposing || document.querySelector('[role="dialog"]')) return;
-      event.preventDefault(); event.stopPropagation();
-      onClose(Boolean(panelRef.current?.contains(document.activeElement)));
-    };
-    document.addEventListener("keydown", escape);
-    return () => document.removeEventListener("keydown", escape);
-  }, [onClose]);
-
   function change(patch: Partial<Draft>) {
     setDraft(current => current && { ...current, ...patch });
     setDirty(true); setNotice(""); setError("");
@@ -104,6 +93,33 @@ export function DelegationPanel({ sessionId, onAction, getSessionId, onManagePlu
       pending.current = false;
       if (mounted.current) setBusy(false);
     }
+  }
+
+  async function reloadCode() {
+    const id = sessionId ?? getSessionId();
+    if (!id || pending.current || (dirty && !window.confirm(t('delegation.discard')))) return;
+    pending.current = true; setBusy(true); setError(''); setNotice('');
+    const agent = `/api/agent/${encodeURIComponent(id)}`;
+    async function json(url: string, command?: object) {
+      const res = await fetch(url, command ? { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(command) } : { cache: 'no-store' });
+      const value = await res.json();
+      if (!res.ok || value.error) throw new Error(value.error || `HTTP ${res.status}`);
+      return value;
+    }
+    const snapshot = (): Promise<DelegationSettingsResponse> => json(`/api/delegation?sessionId=${encodeURIComponent(id)}`);
+    try {
+      const [before, { state }] = await Promise.all([snapshot(), json(`${agent}?systemPrompt=0`)]);
+      if (state?.isStreaming || state?.isPromptRunning || state?.isCompacting || state?.isBashRunning || before.current?.tasks.some(task => ['queued','waiting','running','reporting','validating'].includes(task.status))) throw new Error(labels.busy);
+      if (before.current?.runtime) await json(agent, { type: 'delegation_settings', request: { action: 'prepareReload' } });
+      // Also bootstraps an already open, pre-versioned session on the existing host.
+      await json(agent, { type: 'reload' });
+      const after = await snapshot(), runtime = after.current?.runtime;
+      if (!mounted.current) return;
+      setData(after);
+      if (!runtime || runtime.revision !== runtime.sourceRevision || runtime.instance === before.current?.runtime?.instance) throw new Error(labels.failed);
+      setDraft(toDraft(after.current!.config)); setDirty(false); setNotice(`${labels.done} · ${runtime.revision.slice(0,12)}`);
+    } catch (err) { if (mounted.current) setError(err instanceof Error ? err.message : String(err)); }
+    finally { pending.current = false; if (mounted.current) setBusy(false); }
   }
 
   async function save() {
@@ -145,14 +161,13 @@ export function DelegationPanel({ sessionId, onAction, getSessionId, onManagePlu
   const unavailable = Boolean(sessionId && !data?.current);
 
   return (
-    <section ref={panelRef} className="delegation-panel" aria-label={t("delegation.title")}>
+    <section className="delegation-panel" aria-label={t("delegation.title")}>
       <header className="delegation-header">
-        <strong>Delegation</strong>
-        <span>{t(data?.current ? "delegation.loaded" : "delegation.preferences")}</span>
+        <span>{t(data?.current ? "delegation.loaded" : "delegation.preferences")}{data?.current?.runtime && ` · ${data.current.runtime.revision.slice(0,12)}${data.current.runtime.revision !== data.current.runtime.sourceRevision ? ` · ${labels.changed}` : ''}`}</span>
+        {scope === 'session' && <ConfigButton size="small" title={labels.hint} disabled={busy || !(sessionId ?? getSessionId())} onClick={() => void reloadCode()}>{labels.reload}</ConfigButton>}
         <ConfigButton size="small" disabled={busy} onClick={() => {
           if (!dirty || window.confirm(t("delegation.discard"))) void refresh(scope, sessionId ?? data?.current?.sessionId);
         }}>{t("delegation.refresh")}</ConfigButton>
-        <ConfigButton size="small" onClick={onManagePlugins}>{t("delegation.manage")}</ConfigButton>
       </header>
       <div className="delegation-scope" role="group" aria-label={t("delegation.scope")}>
         <ConfigButton size="small" variant={scope === "session" ? "primary" : "secondary"} aria-pressed={scope === "session"} disabled={busy} onClick={() => selectScope("session")}>{t("delegation.session")}</ConfigButton>
@@ -224,7 +239,7 @@ export function DelegationPanel({ sessionId, onAction, getSessionId, onManagePlu
       {error && <p role="alert" className="delegation-error">{error}</p>}
       {notice && <p role="status">{notice}</p>}
       <style>{`
-        .delegation-panel { background: var(--bg-panel); color: var(--text); border-bottom: 1px solid var(--border); padding: 14px 16px; font-size: 12px; max-height: 75dvh; overflow-y: auto; }
+        .delegation-panel { padding: 12px 16px; }
         .delegation-panel p { color: var(--text-muted); line-height: 1.5; margin: 10px 0; overflow-wrap: anywhere; }
         .delegation-header, .delegation-scope, .delegation-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
         .delegation-header > span { color: var(--text-dim); margin-right: auto; }

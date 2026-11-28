@@ -5,7 +5,7 @@ import { randomUUID } from "crypto";
 import { existsSync, statSync, writeFileSync } from "fs";
 import { isDeepStrictEqual } from "util";
 import { prepareSessionPrompt, sessionPromptExtension } from "./prompt-manager";
-import { executeDelegationAction } from "./delegation-settings";
+import { delegationReloadBlockReason, executeDelegationAction } from "./delegation-settings";
 import { validateAgentImages } from "./image-attachments";
 import { EXTENSION_REPORTED_CODE } from "./agent-client";
 import { cwdMissingError } from "./missing-cwd";
@@ -2084,9 +2084,11 @@ export class AgentSessionWrapper {
         if (this.isSessionRunningForReplacement()) {
           throw new Error("Wait for the current response to finish before reloading.");
         }
+        await this.waitForExtensionsBound();
+        const blocked = delegationReloadBlockReason(this.sessionId);
+        if (blocked) throw new Error(blocked);
         this.renewExtensionUiStop();
         const activeToolNames = this.inner.getActiveToolNames();
-        await this.waitForExtensionsBound();
         this.extensionStatuses.clear();
         this.resetExtensionWidgetsForReload();
         this.syncProjectTrust();
@@ -2918,12 +2920,12 @@ export class AgentSessionWrapper {
       switchSession: async () => ({ cancelled: true }),
       reload: async () => {
         // As pi's TUI: a command runs inside its own prompt, so the pending
-        // prompt does not count; only a streaming or compacting turn does.
+        // prompt does not count. Detached Delegation tasks still need the old runner.
         const busy = this.inner.isStreaming
           ? "Wait for the current response to finish before reloading."
           : this.inner.isCompacting
             ? "Wait for compaction to finish before reloading."
-            : null;
+            : delegationReloadBlockReason(this.sessionId);
         if (busy) {
           this.emit({
             type: "extension_ui_request",

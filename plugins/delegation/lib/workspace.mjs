@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { git, run } from './commands.mjs';
+import {applyTreeDelta,captureView,commitView,differences,mergeViews,withIntegrationLock,workingTree} from './working-view.mjs';
 
 const helper=fileURLToPath(new URL('./cow-checkout.py',import.meta.url));
 const identity=['-c','user.name=Pi Delegation','-c','user.email=pi-delegation@localhost'];
@@ -65,6 +66,28 @@ export async function publishDelivery(j,tree,signal){
   await git(['update-ref',`refs/heads/${j.branch}`,oid,j.base],j.cwd,{signal});
   return oid;
 }
+// Rebase the worker's own in-flight edits onto a newer parent working view. Conflicts
+// are computed before touching the worker; never change the parent or discard edits.
+export async function refreshWorkspace(j,root,signal){
+  if(!j.parentHead)throw new Error('Legacy task has no working snapshot; dispatch a new task');
+  if(j.targetRef)await checkParent(j,root);
+  await assertWorkerRef(j);
+  const head=await git(['rev-parse','HEAD'],root,{signal});
+  if(j.spec.environment.expectedBase&&j.spec.environment.expectedBase!==head)throw new Error('Parent HEAD differs from the spec expectedBase');
+  const next=await captureView(root,head,signal),ours=await workingTree(j.cwd,signal);
+  for(const file of j.spec.environment.requiredFiles){
+    if(!/^100(?:644|755) blob /.test(await git(['ls-tree',next,'--',`:(literal)${file}`],root,{signal})))throw new Error(`Refresh missing required file: ${file}`);
+  }
+  const incoming=await commitView(j.cwd,await git(['rev-parse',`${next}^{tree}`],root),j.base,signal);
+  const merged=await mergeViews(j.cwd,j.base,ours,incoming,signal);
+  await applyTreeDelta(j.cwd,ours,merged,async()=>{
+    await assertWorkerRef(j);if(await workingTree(j.cwd,signal)!==ours)throw new Error('Worker files changed during refresh; retry');
+  },signal);
+  // Once files have moved, finish the private index/ref transition even on cancellation.
+  await git(['read-tree',next],j.cwd);
+  await git(['update-ref',`refs/heads/${j.branch}`,next,j.base],j.cwd);
+  j.base=next;j.parentHead=head;
+}
 export async function checkParent(j,cwd){
   const root=fs.realpathSync.native(await git(['rev-parse','--show-toplevel'],cwd));
   if(root!==j.environment.repoRoot||!j.targetRef||await git(['symbolic-ref','-q','HEAD'],root)!==j.targetRef)
@@ -72,6 +95,10 @@ export async function checkParent(j,cwd){
   return root;
 }
 export async function integrated(j,root){
+  if(j.appliedTree){
+    const changed=new Set(await differences(root,j.appliedTree,await workingTree(root)));
+    return !j.changedFiles.some(p=>changed.has(p));
+  }
   const r=await run('git',['merge-base','--is-ancestor',j.deliveryCommit,'HEAD'],{cwd:root});
   if(r.code===1)return false;
   if(r.code!==0)throw new Error('Cannot verify integration of the reviewed commit');
@@ -79,21 +106,49 @@ export async function integrated(j,root){
 }
 export async function mergeDelivery(j,cwd){
   const root=await checkParent(j,cwd);
-  if(await integrated(j,root))return;
-  const head=await git(['rev-parse','HEAD'],root),oid=j.deliveryCommit;
-  if(await git(['status','--porcelain','--untracked-files=no','--ignore-submodules=none'],root))throw new Error('Parent has staged or modified tracked files; left untouched');
-  const gitDir=await git(['rev-parse','--absolute-git-dir'],root);
+  return withIntegrationLock(root,async()=>{
+    for(let i=0;;i++){
+      try{return await mergeLocked(j,root);}catch(e){if(!(e instanceof ViewMoved)||i===2)throw e;}
+    }
+  });
+}
+class ViewMoved extends Error {}
+function assertIdle(gitDir){
   for(const state of ['MERGE_HEAD','CHERRY_PICK_HEAD','REVERT_HEAD','rebase-apply','rebase-merge','sequencer','BISECT_START'])
     if(fs.existsSync(path.join(gitDir,state)))throw new Error(`Parent Git operation in progress (${state}); left untouched`);
-  if((await run('git',['merge-base','--is-ancestor',j.base,head],{cwd:root})).code!==0)throw new Error('Parent no longer descends from the task baseline');
+}
+async function mergeLocked(j,root){
+  await checkParent(j,root);
+  if(await integrated(j,root))return;
+  const head=await git(['rev-parse','HEAD'],root),oid=j.deliveryCommit;
+  const dirty=await git(['--no-optional-locks','status','--porcelain',j.parentHead?'--untracked-files=normal':'--untracked-files=no','--ignore-submodules=none'],root);
+  const gitDir=await git(['rev-parse','--absolute-git-dir'],root);assertIdle(gitDir);
+  if((await run('git',['merge-base','--is-ancestor',j.parentHead??j.base,head],{cwd:root})).code!==0)throw new Error('Parent no longer descends from the task baseline');
+  // Never merge a private snapshot's ancestry into the parent branch. On an active
+  // working tree land only the reviewed delta and retain an independent receipt.
+  if(j.parentHead&&(dirty||j.parentHead!==j.base||j.appliedTree)){
+    const ours=await workingTree(root),merged=await mergeViews(root,j.base,ours,oid);
+    const changed=new Set(j.changedFiles);
+    if((await differences(root,ours,merged)).some(p=>!changed.has(p)))throw new Error('Integration would change a path outside the reviewed delivery');
+    await applyTreeDelta(root,ours,merged,async()=>{
+      await checkParent(j,root);
+      if((await differences(root,ours,await workingTree(root))).some(p=>changed.has(p))||await git(['rev-parse','HEAD'],root)!==head)throw new ViewMoved('Parent changed during integration; re-read and retry');
+      assertIdle(gitDir);
+    });
+    await git(['update-ref',`refs/pi-delegation/receipts/${j.id}`,merged],root);
+    j.appliedTree=merged;
+    return;
+  }
+  if(dirty)throw new Error('Parent has staged or modified tracked files; left untouched');
   let target=oid;
   if(head!==j.base){
     // Compute conflicts entirely in the object database; do not leave a conflicted parent index.
     const tree=await git(['merge-tree','--write-tree',head,oid],root,{timeoutMs:120000});
     target=await git([...identity,'commit-tree',tree,'-p',head,'-p',oid,'-m',`Merge delegation ${j.id}`],root);
   }
-  await checkParent(j,cwd);
-  if(await git(['rev-parse','HEAD'],root)!==head)throw new Error('Parent HEAD moved; retry after reviewing it');
+  await checkParent(j,root);
+  assertIdle(gitDir);
+  if(await git(['rev-parse','HEAD'],root)!==head)throw new ViewMoved('Parent HEAD moved; retry after reviewing it');
   await git(['-c','merge.autoStash=false','merge','--ff-only','--no-autostash','--no-overwrite-ignore',target],root,{timeoutMs:120000});
   if(!await integrated(j,root))throw new Error('Could not confirm integration of the reviewed commit');
 }

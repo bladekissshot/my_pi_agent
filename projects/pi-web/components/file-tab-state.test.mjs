@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { dropDeletedFileTabs, openFileTab, retargetFileTabId, retargetFileTabs, saveFileViewerState, saveParkedFileViewerState, switchFileWorkspace } from "./file-tab-state.ts";
+import { dropDeletedFileTabs, fileTabId, movedFilePath, openFileTab, retargetFileTabId, retargetFileTabs, saveFileViewerState, saveParkedFileViewerState, switchFileWorkspace } from "./file-tab-state.ts";
 
 const tabA = {
   id: "file:/repo/a.ts",
@@ -203,4 +203,20 @@ test("tabs follow a moved file or folder and close when it is deleted", () => {
 
   assert.deepEqual(dropDeletedFileTabs(tabs, "/p/src").map((tab) => tab.id), ["file:/p/src-old/b.ts", "term:1"]);
   assert.equal(dropDeletedFileTabs(tabs, "/q"), tabs);
+});
+
+test("Git changes and the file tree identify the same tab and Markdown draft on Windows", () => {
+  const filePath = String.raw`E:\Repo\Docs\Readme.md`;
+  const tab = { id: fileTabId(filePath), label: "Readme.md", filePath };
+  const explorerPath = "e:/repo/docs/readme.md";
+  assert.equal(tab.id, fileTabId(explorerPath));
+  assert.equal(movedFilePath(filePath, explorerPath, explorerPath), explorerPath, "a dirty draft blocks tree actions");
+  const from = "e:/repo/docs";
+  const to = "e:/repo/manual";
+  const [moved] = retargetFileTabs([tab], from, to);
+  assert.equal(moved.filePath, `${to}/Readme.md`);
+  assert.equal(retargetFileTabId(tab.id, from, to), moved.id);
+  assert.deepEqual(dropDeletedFileTabs([tab], from), []);
+  assert.equal(movedFilePath(String.raw`\\HOST\Share\docs\Readme.md`, "//host/share/Docs", "//host/share/new"), "//host/share/new/Readme.md");
+  assert.equal(movedFilePath("/repo/Docs/Readme.md", "/repo/docs", "/repo/manual"), null, "POSIX paths stay case-sensitive");
 });

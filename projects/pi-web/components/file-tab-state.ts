@@ -146,14 +146,27 @@ export function saveFileViewerState(
   return next;
 }
 
+function isWindowsFilePath(path: string): boolean {
+  return /^(?:[a-z]:[\\/]|[\\/]{2}[^\\/])/i.test(path);
+}
+
+/** The Git changes view uses native paths; the file tree uses forward slashes. */
+export function fileTabId(path: string): string {
+  const key = isWindowsFilePath(path) ? path.replace(/\\/g, "/").toLowerCase() : path;
+  return `file:${key}`;
+}
+
 /** Where `filePath` is after `from` moved to `to`: the entry itself, or anything below a moved folder. */
 export function movedFilePath(filePath: string, from: string, to: string): string | null {
-  if (filePath === from) return to;
-  for (const separator of ["/", "\\"]) {
-    const prefix = from.endsWith(separator) ? from : from + separator;
-    if (filePath.startsWith(prefix)) return to + filePath.slice(from.length);
-  }
-  return null;
+  const windows = isWindowsFilePath(from) && isWindowsFilePath(filePath);
+  const path = windows ? filePath.replace(/\\/g, "/") : filePath;
+  const source = (windows ? from.replace(/\\/g, "/") : from).replace(/\/+$/, "");
+  const pathKey = windows ? path.toLowerCase() : path;
+  const sourceKey = windows ? source.toLowerCase() : source;
+  if (pathKey === sourceKey) return to;
+  if (!pathKey.startsWith(`${sourceKey}/`)) return null;
+  const target = windows ? to.replace(/\\/g, "/") : to;
+  return `${target.replace(/\/+$/, "")}${path.slice(source.length)}`;
 }
 
 /** The explorer moved or renamed `from`: its open tabs follow, keeping their viewer state. */
@@ -165,7 +178,7 @@ export function retargetFileTabs(tabs: Tab[], from: string, to: string): Tab[] {
     if (filePath === null) return tab;
     changed = true;
     const label = filePath.split(/[\\/]/).at(-1) || tab.label;
-    return { ...tab, id: `file:${filePath}`, filePath, label };
+    return { ...tab, id: fileTabId(filePath), filePath, label };
   });
   return changed ? next : tabs;
 }
@@ -180,5 +193,5 @@ export function dropDeletedFileTabs(tabs: Tab[], deleted: string): Tab[] {
 export function retargetFileTabId(tabId: string, from: string, to: string): string {
   if (!tabId.startsWith("file:")) return tabId;
   const filePath = movedFilePath(tabId.slice("file:".length), from, to);
-  return filePath === null ? tabId : `file:${filePath}`;
+  return filePath === null ? tabId : fileTabId(filePath);
 }

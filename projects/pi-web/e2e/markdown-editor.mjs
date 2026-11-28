@@ -1,6 +1,7 @@
 // Run against a local Pi Web with this checkout's code:
 // PI_WEB_TEST_URL=http://127.0.0.1:30142 node e2e/markdown-editor.mjs
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -15,6 +16,7 @@ const initial = "# Before\n\nFirst paragraph.\n";
 const draft = "# 浏览器保存\n\n中文和 ASCII 🙂\n";
 let browser;
 try {
+  execFileSync("git", ["init", "--quiet", root]);
   await fs.writeFile(markdown, initial);
   await fs.writeFile(other, "other file\n");
   browser = await chromium.launch({ channel: process.env.PI_WEB_TEST_BROWSER || undefined });
@@ -24,11 +26,15 @@ try {
   assert.equal((await page.goto(url.href)).status(), 200);
   await showSidebarFiles(page);
   const openFile = (file) => page.getByTitle(file.replaceAll("\\", "/"), { exact: true }).first().click();
-  await openFile(markdown);
+  // Git changes opens native Windows paths; the tree uses forward slashes.
+  const changes = page.getByRole("button", { name: "2 changed files", exact: true });
+  await changes.click();
+  await page.locator(".file-tree-row[title]").filter({ hasText: "test note.MD" }).click();
+  await changes.click();
   const panel = page.locator("#file-panel");
   const openEdit = () => panel.getByRole("button", { name: /^Edit(?: •)?$/ }).click();
   const editor = panel.getByRole("textbox", { name: "Markdown source editor" });
-  await panel.getByRole("heading", { name: "Before", exact: true }).waitFor();
+  await panel.getByRole("button", { name: "Diff", exact: true }).waitFor();
   await openEdit();
   await editor.waitFor();
   const modifier = process.platform === "darwin" ? "Meta" : "Control";
@@ -57,6 +63,7 @@ try {
   await openFile(other);
   await panel.getByText("other file", { exact: true }).waitFor();
   await openFile(markdown);
+  assert.equal(await panel.getByRole("button", { name: "Close test note.MD", exact: true }).count(), 1);
   await openEdit();
   await editor.waitFor();
   assert.match(await editor.innerText(), /中文和 ASCII/);

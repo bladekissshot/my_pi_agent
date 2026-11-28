@@ -1,10 +1,10 @@
 import { spawn, execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 
-export function run(command,args,{cwd,timeoutMs=30000,signal,shell=false}={}) {
+export function run(command,args,{cwd,timeoutMs=30000,signal,shell=false,env}={}) {
   return new Promise((resolve,reject)=>{
     if(signal?.aborted){resolve({code:-1,stdout:'',stderr:'',timedOut:false,aborted:true});return;}
-    const p=spawn(command,args,{cwd,shell,detached:process.platform!=='win32',windowsHide:true,stdio:['ignore','pipe','pipe']});
+    const p=spawn(command,args,{cwd,shell,env,detached:process.platform!=='win32',windowsHide:true,stdio:['ignore','pipe','pipe']});
     let out='',err='',timedOut=false,killTimer;
     const cap=(a,b)=>(a+b).slice(-48000);
     p.stdout.setEncoding('utf8').on('data',b=>out=cap(out,b));p.stderr.setEncoding('utf8').on('data',b=>err=cap(err,b));

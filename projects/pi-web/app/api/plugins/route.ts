@@ -319,7 +319,7 @@ function collectResources(paths: ResolvedPaths): {
   return { countsByPackage, resourcesByPackage, standaloneExtensions, totals };
 }
 
-async function readPlugins(cwd: string): Promise<PluginsResponse> {
+async function readPlugins(cwd: string, withResources = true): Promise<PluginsResponse> {
   const agentDir = getAgentDir();
   const projectTrust = getProjectTrustStatus(cwd, agentDir);
   const settingsManager = SettingsManager.create(cwd, agentDir, {
@@ -338,21 +338,18 @@ async function readPlugins(cwd: string): Promise<PluginsResponse> {
   let totals = emptyCounts();
   const disabledByPackage = getDisabledPackages(settingsManager);
 
-  try {
-    const resolved = await packageManager.resolve(async (source) => {
-      diagnostics.push({
-        type: "warning",
-        source,
-        message: "Package is configured but not installed yet.",
+  // Only Manage plugins needs the resource tree. Polling an open Web panel must
+  // not resolve/install packages, discover skills or walk every project resource.
+  if (withResources) {
+    try {
+      const resolved = await packageManager.resolve(async (source) => {
+        diagnostics.push({ type: "warning", source, message: "Package is configured but not installed yet." });
+        return "skip";
       });
-      return "skip";
-    });
-    ({ countsByPackage, resourcesByPackage, standaloneExtensions, totals } = collectResources(resolved));
-  } catch (error) {
-    diagnostics.push({
-      type: "error",
-      message: errorMessage(error),
-    });
+      ({ countsByPackage, resourcesByPackage, standaloneExtensions, totals } = collectResources(resolved));
+    } catch (error) {
+      diagnostics.push({ type: "error", message: errorMessage(error) });
+    }
   }
 
   const packages = packageManager.listConfiguredPackages().map((pkg) => {
@@ -403,7 +400,22 @@ export async function GET(req: Request) {
   try {
     const refused = await cwdAccessRefusal(cwd);
     if (refused) return refused;
-    return NextResponse.json(await readPlugins(cwd));
+    const panels = searchParams.get("panels") === "1";
+    const listing = await readPlugins(cwd, !panels);
+    if (panels) {
+      const { livePanelPackage } = await import("@/lib/live-panel-packages");
+      await Promise.all(listing.packages.map(async pkg => {
+        if (pkg.scope !== "global" || pkg.disabled || pkg.filtered || !pkg.installedPath) return;
+        try {
+          const result = await livePanelPackage(pkg.installedPath);
+          if (result) {
+            if (result.good) pkg.status = "loaded";
+            pkg.livePanel = { revision: result.good?.revision, ui: result.good?.ui, config: result.good?.config, error: result.error };
+          }
+        } catch { /* Old or incomplete packages need not provide a Web panel. */ }
+      }));
+    }
+    return NextResponse.json(listing, { headers: { "Cache-Control": "no-store" } });
   } catch (error) {
     return NextResponse.json({ error: String(error) }, { status: 500 });
   }

@@ -18,6 +18,7 @@
   },
   "files": [
     "extensions",
+    "web",
     "lib",
     "test",
     "README.md",
@@ -28,9 +29,10 @@
     "integrations",
     "scripts"
   ],
+  "piWeb": { "apiVersion": 1 },
   "pi": {
     "extensions": [
-      "./extensions/delegation.ts"
+      "./extensions/entry.ts"
     ]
   },
   "peerDependencies": {
@@ -39,7 +41,7 @@
   },
   "scripts": {
     "test": "node --test test/*.test.mjs",
-    "test:integration": "node test/sdk.integration.mjs && node test/affinity.integration.mjs",
+    "test:integration": "node test/reload.integration.mjs && node test/sdk.integration.mjs && node test/affinity.integration.mjs",
     "test:live": "node test/live.integration.mjs",
     "check": "npm test && npm run test:integration"
   },

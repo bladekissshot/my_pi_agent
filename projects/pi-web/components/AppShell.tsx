@@ -12,12 +12,12 @@ import { FileViewer } from "./FileViewer";
 import type { MarkdownEditSession } from "./MarkdownEditor";
 import { TabBar, type Tab } from "./TabBar";
 import { movePanelTab, orderPanelTabs } from "@/lib/panel-tab-order";
-import { dropDeletedFileTabs, movedFilePath, openFileTab, retargetFileTabId, retargetFileTabs, saveFileViewerState, saveParkedFileViewerState, switchFileWorkspace, type ParkedFileWorkspace } from "./file-tab-state";
+import { dropDeletedFileTabs, fileTabId, movedFilePath, openFileTab, retargetFileTabId, retargetFileTabs, saveFileViewerState, saveParkedFileViewerState, switchFileWorkspace, type ParkedFileWorkspace } from "./file-tab-state";
 import { SettingsPanel, SettingsSectionIcon } from "./SettingsPanel";
 import { ProjectTrustDialog, type ProjectTrustFailure } from "./ProjectTrustDialog";
 import { BranchNavigator, hasSessionBranches } from "./BranchNavigator";
 import { SystemPromptPanel } from "./SystemPromptPanel";
-import { DelegationPanel } from "./DelegationPanel";
+import { PluginPanels } from "./PluginPanels";
 import type { DelegationAction, DelegationSnapshot } from "pi-delegation/settings";
 import { ToolDefinitionsPanel } from "./ToolDefinitionsPanel";
 import { AgentMiniStrip } from "./AgentMiniStrip";
@@ -1386,7 +1386,7 @@ export function AppShell() {
   ) => {
     const sourceSessionId = options?.sourceSessionId;
     const modeHint = options?.modeHint;
-    const tabId = `file:${filePath}`;
+    const tabId = fileTabId(filePath);
     setFileTabs((prev) => openFileTab(prev, {
       fileName,
       filePath,
@@ -2236,8 +2236,8 @@ export function AppShell() {
           type="button"
           onClick={() => toggleTopPanel("plugins", mobile)}
           disabled={mobile && !showChat}
-          title={translate("delegation.title")}
-          aria-label={translate("delegation.title")}
+          title={translate("plugins.panelTitle")}
+          aria-label={translate("plugins.panelTitle")}
           aria-expanded={activeTopPanel === "plugins"}
           aria-controls="top-plugins-panel"
           data-mobile-toolbar-action={mobile ? "plugins" : undefined}
@@ -2254,7 +2254,7 @@ export function AppShell() {
           }}
         >
           <SettingsSectionIcon section="plugins" />
-          {!mobile && <span>{translate("delegation.tab")}</span>}
+          {!mobile && <span>{translate("common.plugins")}</span>}
         </button>
       </div>
     );
@@ -2809,16 +2809,15 @@ export function AppShell() {
                 />
               )}
               {activeTopPanel === "plugins" && (
-                <div id="top-plugins-panel">
-                  <DelegationPanel
-                    key={sessionKey}
-                    sessionId={selectedSession?.id ?? null}
-                    onAction={handleDelegationAction}
-                    getSessionId={readDelegationSessionId}
-                    onManagePlugins={() => { setActiveTopPanel(null); openSettingsSection("plugins"); }}
-                    onClose={closePluginsPanel}
-                  />
-                </div>
+                <PluginPanels
+                  key={`${sessionKey}:${projectTrustCwd ?? ""}`}
+                  cwd={projectTrustCwd ?? null}
+                  sessionId={selectedSession?.id ?? null}
+                  onAction={handleDelegationAction}
+                  getSessionId={readDelegationSessionId}
+                  onManagePlugins={() => { setActiveTopPanel(null); openSettingsSection("plugins"); }}
+                  onClose={closePluginsPanel}
+                />
               )}
               {activeTopPanel === "tools" && (
                 <ToolDefinitionsPanel

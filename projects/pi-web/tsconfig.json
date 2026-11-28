@@ -22,6 +22,7 @@
       }
     ],
     "paths": {
+      "@pi-web/panel": ["./lib/panel-ui.ts"],
       "@/*": [
         "./*"
       ]

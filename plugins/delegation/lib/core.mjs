@@ -2,7 +2,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { git, gitPaths, run } from './commands.mjs';
-import { prepareWorkspace, stageDelivery, publishDelivery, mergeDelivery, integrated, checkParent } from './workspace.mjs';
+import {captureView} from './working-view.mjs';
+import { prepareWorkspace, refreshWorkspace, stageDelivery, publishDelivery, mergeDelivery, integrated, checkParent } from './workspace.mjs';
 export { git, run };
 
 export const TERMINAL = new Set(['accepted', 'blocked', 'failed', 'cancelled', 'interrupted']);
@@ -93,7 +94,7 @@ async function verifyWorkerEnvironment(j,root,signal) {
   const [parentGit,workerGit,head]=await Promise.all([git(common,root),git(common,checkout),git(['rev-parse','HEAD'],checkout)]);
   if(path.relative(checkout,top)||path.relative(fs.realpathSync.native(parentGit),fs.realpathSync.native(workerGit)))throw new TaskEnvironmentError('Worker checkout no longer belongs to the expected repository');
   if(head!==j.base)throw new TaskEnvironmentError(`Worker checkout changed HEAD: expected ${j.base}; found ${head}`);
-  assertExpectedBase(env,head);
+  assertExpectedBase(env,j.parentHead??head);
   for(const file of env.requiredFiles){
     signal.throwIfAborted();
     const target=path.join(checkout,file);
@@ -101,7 +102,7 @@ async function verifyWorkerEnvironment(j,root,signal) {
       // Git may check out a committed symlink as plain text on Windows.
       const entry=await git(['ls-tree','--full-tree',head,'--',`:(literal)${file}`],checkout);
       if(!/^100(?:644|755) blob [a-f0-9]+\t/.test(entry)||path.relative(target,fs.realpathSync.native(target))||!fs.lstatSync(target).isFile())throw new Error();
-    }catch{throw new TaskEnvironmentError(`Required file ${file} is not a regular file present in worker baseline ${head}. Parent uncommitted files are not copied.`);}
+    }catch{throw new TaskEnvironmentError(`Required file ${file} is not a regular file present in worker baseline ${head}. Check the working snapshot and ignore rules.`);}
   }
   let nodeVersion;
   if(env.minNodeMajor!==undefined){
@@ -168,6 +169,7 @@ export function treeLines(state,config,now=Date.now(),color=true) {
   const mainTime=state.parent.modelTimes?.[state.parent.model]||state.parent;
   const lines=[paint('1;36',`${config.mode.toUpperCase()} · ${active} 运行 ${blocked} 阻塞 · 并发上限 ${config.maxConcurrent} · 合计 ${fmtNumber(u.total)} tokens · 累计执行 ${fmtTime(totalTime)}`),
     paint('1',`主模型 ${state.parent.model||'未选择'} [${states[state.parent.status]||state.parent.status}] · ${stats(mainUsage,mainTime)}`)];
+  if(config.mode==='auto'&&state.lastSkip)lines.push(`│ 最近一次未派工：${state.lastSkip}`);
   const visible=jobs.slice(-12);
   if(Object.keys(state.parent.byModel||{}).length>1)for(const [model,usage] of Object.entries(state.parent.byModel)){
     if(model!==state.parent.model)lines.push(`│ 历史主模型 ${model} · ${stats(usage,state.parent.modelTimes?.[model]||{})}`);
@@ -346,8 +348,9 @@ export class Coordinator {
       if(!j.spec.environment)throw new TaskEnvironmentError('Task has no verified environment; submit a new task.');
       const root=assertExpectedRepo(await git(['rev-parse','--show-toplevel'],this.cwd),j.spec.environment.expectedRepoRoot);
       if(!j.worktreeReady){
-        j.base=await git(['rev-parse','HEAD'],root);
-        assertExpectedBase(j.spec.environment,j.base);
+        j.parentHead=await git(['rev-parse','HEAD'],root);
+        assertExpectedBase(j.spec.environment,j.parentHead);
+        j.base=await captureView(root,j.parentHead,signal);
         j.branch=`pi-delegation/${j.id}`;
         j.cwd=path.join(path.dirname(root),path.basename(root)+'-pi-workers',j.id);
         fs.mkdirSync(path.dirname(j.cwd),{recursive:true});
@@ -360,7 +363,9 @@ export class Coordinator {
       signal.throwIfAborted();
       this.persist();
       timeout=setTimeout(()=>{if(!signal.aborted&&j.status==='running')this.checkpoint(j,'Worker hit the work-slice deadline without a delivery');},Math.min(MAX_WORK_SLICE_MS,this.handoffAfterMs));timeout.unref();
-      const result=await this.runner(j,{root,signal,control:a,onProgress:progress,handoff:input=>{signal.throwIfAborted();return this.handoff(j.id,input);}});
+      const result=await this.runner(j,{root,signal,control:a,onProgress:progress,refresh:async()=>{
+        await refreshWorkspace(j,root,signal);j.environment=await verifyWorkerEnvironment(j,root,signal);this.persist();return j.environment;
+      },handoff:input=>{signal.throwIfAborted();return this.handoff(j.id,input);}});
       if(signal.aborted)throw new Error(String(signal.reason||'Cancelled'));
       progress(result);clearTimeout(timeout);
       if(result.report?.status==='blocked'){j.status='blocked';j.reason=result.report.summary;return;}
@@ -416,7 +421,7 @@ export class Coordinator {
       if(decision==='merge'){
         if(!j.deliveryCommit)throw new Error('No validated branch delivery to merge');
         await mergeDelivery(j,this.cwd);j.mergeEvidence=evidence;
-        j.reason='已合入父分支，等待主模型验证集成结果并验收。';
+        j.reason=j.appliedTree?'已合入父工作区，暂存区未变，等待集成验证。':'已合入父分支，等待集成验证。';
       }else{
         if(j.deliveryCommit&&!(await integrated(j,await checkParent(j,this.cwd))))throw new Error('Reviewed commit is not integrated; merge it before acceptance');
         j.status='accepted';j.reason='主模型已验收';j.reviewEvidence=evidence;

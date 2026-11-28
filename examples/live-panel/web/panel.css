@@ -1,0 +1,2 @@
+.live-greeting { display: flex; align-items: center; gap: 12px; padding: 16px; }
+.live-greeting button { color: var(--accent); }

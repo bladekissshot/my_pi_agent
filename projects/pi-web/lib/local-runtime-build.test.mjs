@@ -5,10 +5,10 @@ import { createJiti } from "jiti";
 const jiti = createJiti(import.meta.url);
 const { default: nextConfig } = await jiti.import("../next.config.ts");
 
-function configure(isServer) {
+function configure(isServer, options = {}, plugins = []) {
   const existing = () => {};
-  const config = { module: { rules: [] }, externals: [existing] };
-  nextConfig.webpack(config, { isServer });
+  const config = { module: { rules: [] }, externals: [existing], plugins };
+  nextConfig.webpack(config, { isServer, ...options });
   return { config, existing };
 }
 
@@ -33,4 +33,30 @@ test("browser bundles still include client-safe Pi helpers", () => {
   const { config, existing } = configure(false);
   assert.deepEqual(config.externals, [existing]);
   assert.equal(config.module.rules.length, 1, "keep the old-Safari Markdown loader");
+});
+
+test("only full-tree local Node production builds skip source tracing, while preserving trace assets", (t) => {
+  function check(options, skipsSourceTracing) {
+    const tracer = new class TraceEntryPointsPlugin {
+      tapfinishModules() { return "scan source"; }
+      createTraceAssets() { return "create manifests"; }
+    }();
+    const { config } = configure(true, options, [tracer]);
+    assert.deepEqual(config.plugins, [tracer]);
+    assert.equal(tracer.createTraceAssets(), "create manifests");
+    assert.equal(tracer.tapfinishModules(), skipsSourceTracing ? undefined : "scan source");
+  }
+  const node = { nextRuntime: "nodejs", dev: false };
+  const key = "PI_WEB_LOCAL_FULL_TREE_BUILD";
+  const old = process.env[key];
+  t.after(() => { if (old === undefined) delete process.env[key]; else process.env[key] = old; });
+  delete process.env[key];
+  check(node, false);
+  process.env[key] = "1";
+  check(node, true);
+  check({ ...node, dev: true }, false);
+  check({ ...node, nextRuntime: "edge" }, false);
+  nextConfig.output = "standalone";
+  t.after(() => { delete nextConfig.output; });
+  check(node, false);
 });

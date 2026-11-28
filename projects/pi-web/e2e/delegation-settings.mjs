@@ -9,15 +9,27 @@ import http from 'node:http';
 import { fileURLToPath } from 'node:url';
 import { tmpdir } from 'node:os';
 import { chromium } from 'playwright';
+import { testLivePanels } from './live-panel-updates.mjs';
 
 const web = process.env.E2E_RELEASE_ROOT || fileURLToPath(new URL('../', import.meta.url));
-const plugin = process.env.E2E_PLUGIN_ROOT || fileURLToPath(new URL('../../../plugins/delegation/', import.meta.url));
+const pluginSource = process.env.E2E_PLUGIN_ROOT || fileURLToPath(new URL('../../../plugins/delegation/', import.meta.url));
+const promptPlugin = fileURLToPath(new URL('../../../plugins/prompt-manager/', import.meta.url));
 const artifacts = fileURLToPath(new URL('../test-results/delegation-settings/', import.meta.url));
 await fs.mkdir(artifacts, { recursive: true });
 const root = await fs.mkdtemp(path.join(tmpdir(), 'pi-web-delegation-e2e-'));
-const agentDir = path.join(root, 'agent'), project = path.join(root, 'project');
+const agentDir = path.join(root, 'agent'), project = path.join(root, 'project'), plugin = path.join(root, 'delegation');
+await fs.mkdir(plugin);
+for(const name of ['package.json','web','lib','extensions']) await fs.cp(path.join(pluginSource,name),path.join(plugin,name),{recursive:true});
+// Simulate the installed pre-button controller: no revision handshake, native dependencies already warm.
+const manifest=path.join(plugin,'package.json'), productionManifest=await fs.readFile(manifest,'utf8');
+const nativeEntry=path.join(plugin,'extensions/delegation.ts'), original=await fs.readFile(nativeEntry,'utf8');
+await fs.writeFile(nativeEntry,original.replace(/runtime:\{revision:generation\.revision,instance:generation\.instance,sourceRevision:generation\.diskRevision\(\)\},/,''));
+const legacy=JSON.parse(productionManifest);legacy.pi.extensions=['./extensions/delegation.ts'];await fs.writeFile(manifest,JSON.stringify(legacy));
 await fs.mkdir(agentDir); await fs.mkdir(project);
 await fs.writeFile(path.join(project, 'hello.txt'), 'fixture\n');
+const otherPlugin = path.join(root, 'other-plugin');
+await fs.mkdir(otherPlugin);
+await fs.writeFile(path.join(otherPlugin, 'package.json'), JSON.stringify({ name: 'fixture-plugin', version: '1.0.0' }));
 let modelCalls = 0;
 const provider = http.createServer((_req, res) => { modelCalls++; res.writeHead(500); res.end('No model call should occur'); });
 provider.listen(0, '127.0.0.1'); await once(provider, 'listening');
@@ -27,7 +39,7 @@ await fs.writeFile(path.join(agentDir, 'models.json'), JSON.stringify({ provider
 } } }));
 await fs.writeFile(path.join(agentDir, 'auth.json'), '{}');
 await fs.writeFile(path.join(agentDir, 'settings.json'), JSON.stringify({
-  defaultProvider: 'fixture', defaultModel: 'worker', packages: [plugin], defaultTools: ['read', 'edit', 'write'],
+  defaultProvider: 'fixture', defaultModel: 'worker', packages: [plugin, promptPlugin, otherPlugin], defaultTools: ['read', 'edit', 'write'],
   extensions: ['-builtin:mcp', '-builtin:codemode', '-builtin:llama.cpp'],
 }));
 const reservation = net.createServer(); reservation.listen(0, '127.0.0.1'); await once(reservation, 'listening');
@@ -56,8 +68,31 @@ try {
   const errors = []; page.on('pageerror', error => errors.push(error.message));
   await page.goto(`${origin}/?cwd=${encodeURIComponent(project)}`);
   const open = () => page.getByRole('button', { name: '插件配置', exact: true }).click();
+  const list = page.getByRole('region', { name: '插件配置', exact: true });
+  const delegation = list.getByRole('button', { name: /^pi-delegation/ });
+  const prompts = list.getByRole('button', { name: /^pi-prompt-manager/ });
+  const panel = page.getByRole('region', { name: '委派配置', exact: true });
+  const configRequests = [];
+  page.on('request', request => {
+    const pathname = new URL(request.url()).pathname;
+    if (pathname === '/api/delegation' || pathname === '/api/prompts') configRequests.push(pathname);
+  });
   await open();
-  const panel = page.getByRole('region', { name: '插件配置' });
+  await delegation.waitFor();
+  assert.equal(await delegation.getAttribute('aria-expanded'), 'false');
+  assert.equal(await prompts.getAttribute('aria-expanded'), 'false');
+  assert.equal(await panel.count(), 0);
+  assert.deepEqual(configRequests, [], 'the list does not load either plugin settings panel');
+  const other = list.getByRole('button', { name: /^fixture-plugin/ });
+  await other.click();
+  await list.getByText('此插件没有快捷配置面板。', { exact: false }).waitFor();
+  await prompts.click();
+  assert.equal(await other.getAttribute('aria-expanded'), 'false');
+  await list.getByRole('region', { name: '提示词模板', exact: true }).getByRole('combobox').waitFor();
+  assert.equal(await panel.count(), 0);
+  await delegation.click();
+  assert.equal(await prompts.getAttribute('aria-expanded'), 'false');
+  assert.equal(await list.getByRole('region', { name: '提示词模板', exact: true }).count(), 0);
   await panel.getByRole('button', { name: '新会话默认值', exact: true }).click();
   await panel.getByLabel('执行模型', { exact: true }).selectOption('fixture/worker');
   await panel.getByLabel('并发上限（1–8）').fill('3');
@@ -90,15 +125,29 @@ try {
   const toolsResponse = await fetch(`${origin}/api/agent/${firstId}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ type: 'get_tools' }) });
   const tools = (await toolsResponse.json()).data;
   assert(tools.some(tool => tool.name === 'delegate_task' && tool.active));
+  const snapshot=async()=>{const r=await fetch(`${origin}/api/delegation?sessionId=${firstId}`),body=await r.json();assert(r.ok,JSON.stringify(body));return body.current;};
+  assert.equal((await snapshot()).runtime,undefined);
+  await fs.writeFile(nativeEntry,original);await fs.writeFile(manifest,productionManifest);
+  const reloadCode=panel.getByRole('button',{name:'重载插件代码',exact:true});
+  await reloadCode.click();await panel.getByText(/^插件代码已重载/).waitFor();
+  const upgraded=await snapshot();assert.equal(upgraded.runtime.revision,upgraded.runtime.sourceRevision);
+  const helper=path.join(plugin,'lib/settings.mjs'),src=await fs.readFile(helper,'utf8');
+  await fs.writeFile(helper,src.replace('export function publicConfig(config) {','export function publicConfig(config) { return {...originalConfig(config), reloadProbe:2}; }\nfunction originalConfig(config) {'));
+  await reloadCode.click();await page.waitForFunction(previous=>{const message=document.querySelector('.delegation-panel p[role=status]')?.textContent;return message?.startsWith('插件代码已重载')&&!message.includes(previous);},upgraded.runtime.revision.slice(0,12));
+  const reloaded=await snapshot();assert.equal(reloaded.config.reloadProbe,2);assert.notEqual(reloaded.runtime.instance,upgraded.runtime.instance);assert.notEqual(reloaded.runtime.revision,upgraded.runtime.revision);assert.equal(reloaded.sessionId,firstId);assert.equal(reloaded.config.mode,'auto');assert.equal(server.exitCode,null);
+  console.log('PASS: Reload button upgraded a legacy session, then executed edited JS in the same server/session without a build.');
   await open(); await open();
+  await delegation.click();
   await page.waitForFunction(() => document.querySelector('.delegation-panel select[aria-label="委派模式"]')?.value === 'auto');
   assert.equal(await panel.getByLabel('并发上限（1–8）').inputValue(), '2', 'reopening a pre-message session reads its own runtime');
   await panel.locator('summary').click();
   await page.screenshot({ path: path.join(artifacts, 'desktop.png'), fullPage: true });
+  await testLivePanels({ root, project, origin, page, sessionId: firstId, server });
 
   // Browser refresh creates a fresh composer, not an implicit AUTO opt-in copied from its predecessor.
   await page.reload();
   await open();
+  await delegation.click();
   await panel.getByLabel('委派模式').waitFor();
   assert.equal(await panel.getByLabel('委派模式').inputValue(), 'off');
   assert.equal(await panel.getByLabel('并发上限（1–8）').inputValue(), '3');
@@ -107,6 +156,7 @@ try {
   await page.keyboard.press('Escape');
   await page.locator('[data-mobile-toolbar-more]').click();
   await page.locator('[data-mobile-toolbar-action="plugins"]').click();
+  await delegation.click();
   await panel.waitFor();
   await panel.getByLabel('委派模式').waitFor();
   await page.screenshot({ path: path.join(artifacts, 'mobile.png'), fullPage: true });
@@ -114,7 +164,7 @@ try {
   assert(layout.width <= 390 && layout.scrollWidth <= layout.clientWidth + 1 && layout.page <= layout.viewport + 1, JSON.stringify(layout));
   assert.equal(modelCalls, 0, 'configuration must not consume model calls');
   assert.deepEqual(errors, []);
-  const result = { result: 'PASS', modelCalls, scenarios: ['defaults without session', 'automatic local Git baseline without dialogs or remotes', 'AUTO tool activation', 'session/default isolation', 'reopen unsent session', 'fresh composer OFF', 'desktop/mobile layout'], layout };
+  const result = { result: 'PASS', modelCalls, scenarios: ['list stays collapsed and loads only the selected plugin', 'defaults without session', 'automatic local Git baseline without dialogs or remotes', 'AUTO tool activation', 'session/default isolation', 'reopen unsent session', 'fresh composer OFF', 'desktop/mobile layout'], layout };
   await fs.writeFile(path.join(artifacts, 'result.json'), JSON.stringify(result, null, 2));
   console.log(JSON.stringify(result, null, 2));
 } catch (error) {

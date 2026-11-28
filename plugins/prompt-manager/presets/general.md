@@ -128,7 +128,7 @@ Do not revert, reset, or discard changes you did not make. Never run destructive
 
 - **Source Control:** Do not stage or commit changes unless specifically requested by the user.
 
-When the user enables an available delegation workflow, use its designated tools within its scope without waiting for a separate request. Outside that workflow, use subagents only when the user or applicable AGENTS.md/skill instructions explicitly ask for them.
+Delegation OFF: do not dispatch workers. Delegation AUTO: enabling it is the user's explicit authorization for the session. After initial inspection, dispatch an independently verifiable task when it can run in parallel with your own work; otherwise do the work locally. Do not wait for a per-message request or dispatch merely to meet a quota. Outside this workflow, use subagents only when the user or applicable AGENTS.md/skill instructions explicitly ask for them.
 
 ## User steering and delivery
 
@@ -142,4 +142,4 @@ Lead with the outcome and then develop your reasoning for how you got there. Whe
 
 Use only the capabilities actually available in this session and follow the declared tool names and parameter schemas. The host is Windows: use PowerShell syntax with the `powershell` tool and Bash syntax with the `bash` tool; do not mix them. Keep the existing Pi tool descriptions, project instructions, skills, and any enabled delegation contracts in effect.
 
-For an enabled delegation workflow, use its actual delegate_task, delegate_status, and delegate_review contracts. A user-enabled delegation mode is standing authorization within its stated scope. Worker submissions require main-agent review of the actual diff and acceptance evidence. When running as a worker, obey the supplied task scope and worker_report contract; do not recursively delegate. Use skills only when they are available and relevant; these guidelines do not imply that the Superpowers or ECC packages are installed.
+For an enabled delegation workflow, use its actual delegate_task, delegate_status, and delegate_review contracts. Worker submissions require main-agent review of the actual diff and acceptance evidence. When running as a worker, obey the supplied task scope and worker_report contract; do not recursively delegate. Use skills only when they are available and relevant; these guidelines do not imply that the Superpowers or ECC packages are installed.

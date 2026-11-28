@@ -886,6 +886,7 @@ export interface PluginPackageInfo {
   version?: string;
   configuredVersion?: string;
   description?: string;
+  livePanel?: { revision?: string; ui?: string; config?: Record<string, unknown>; error?: string };
   counts: PluginResourceCounts;
   resources: PluginResourceInfo[];
   status: "loaded" | "installed" | "missing" | "disabled";

@@ -15,6 +15,7 @@ import {
 import { getModelRuntimeWithExtensions } from "./model-runtime";
 import { resolveVisibleModels } from "./model-scope";
 import { withDeferredProviderModels } from "./deferred-provider-models";
+import { hasActiveSessionLivenessProvider } from "./session-liveness";
 
 export interface DelegationSettingsResponse {
   defaults: DelegationSettings;
@@ -59,6 +60,15 @@ export async function writeDelegationDefaults(patch: unknown, revision: unknown)
   }
   // Compare again after asynchronous model validation: never overwrite another window's save.
   return saveDefaultSettings(delegationDirectory(), validated, revision);
+}
+
+/** The model turn can be idle while Delegation is still running or has queued work. */
+export function delegationReloadBlockReason(sessionId: string): string | null {
+  const controller = getSettingsController(delegationDirectory(), sessionId);
+  // Older installed versions report active workers only through liveness.
+  const blocked = controller?.reloadBlocked?.()
+    ?? hasActiveSessionLivenessProvider({ sessionId }, "pi-delegation");
+  return blocked ? "Wait for Delegation tasks to finish before reloading." : null;
 }
 
 /** Only called inside the wrapper's tracked command lifetime, never as a detached HTTP mutation. */

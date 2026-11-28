@@ -9,18 +9,18 @@ import { inspectRepository, prepareRepository, RepositorySetupCancelled } from '
 import { runWorker } from './worker.ts';
 import { boardRules, boardToolName, teamBoardTool } from './team-board.ts';
 
-const TOOL_NAMES=['delegate_task','delegate_status','delegate_review','delegate_steer',boardToolName];
+const TOOL_NAMES=['delegate_task','delegate_skip','delegate_status','delegate_review','delegate_steer',boardToolName];
 const PANEL='Delegation · 任务树';
 const canStop=(j:any)=>['running','validating','reporting','paused','queued','waiting'].includes(j.status);
 const reference=(m:any)=>m?`${m.provider}/${m.id}`:'';
 const specSchema=Type.Object({
   title:Type.String({description:'Short task label'}),
   goal:Type.String({description:'Observable behavior to deliver; must be specific'}),
-  context:Type.String({description:'Relevant entry points, existing conventions, baseline facts; focused context, not the whole parent chat'}),
+  context:Type.String({description:'Relevant entry points and acceptance context. The worker can retrieve parent conversation originals, including images and results, via team_context.'}),
   kind:Type.Union([Type.Literal('implementation'),Type.Literal('analysis')]),
   environment:Type.Object({
     expectedRepoRoot:Type.String({description:'Absolute Git worktree root independently verified for the user task. Must match the session repository; this is an assertion, not a routing override.'}),
-    requiredFiles:Type.Array(Type.String(),{maxItems:32,description:'Exact repository-relative paths to existing committed inputs needed before starting. Use [] when none; do not list files the task will create.'}),
+    requiredFiles:Type.Array(Type.String(),{maxItems:32,description:'Exact repository-relative paths to existing inputs needed in the working snapshot, including uncommitted source. Use [] when none; do not list files the task will create.'}),
     expectedBase:Type.Optional(Type.String({description:'Full Git commit ID if the task needs a specific baseline. Omit if a queued dependency will advance HEAD.'})),
     minNodeMajor:Type.Optional(Type.Integer({minimum:1,description:'Minimum Node.js major on worker PATH, if required for this task.'})),
   }),
@@ -30,10 +30,16 @@ const specSchema=Type.Object({
   dependencies:Type.Optional(Type.Array(Type.String({description:'Existing task ids; must be accepted before this task starts'}))),
 });
 
-export default function delegation(pi: ExtensionAPI) {
+export default function delegation(pi: ExtensionAPI, generation: {revision:string,instance:string,diskRevision:()=>string,prepare:()=>Promise<string>}) {
   const agentDir=getAgentDir(),dataDir=path.join(agentDir,'pi-delegation');
   let current:ExtensionContext|undefined,coordinator:any,timer:any,release:any,releaseSettings:any,lastPanel='';
-  let configurationPending=false;
+  let configurationPending=false, reloadHoldUntil=0;
+  function reloadBlocked(c:any){
+    return configurationPending||c.active.size>0||Object.values(c.state.jobs).some((j:any)=>['queued','waiting','running','reporting','validating'].includes(j.status));
+  }
+  function assertReloadable(c:any){
+    if(reloadBlocked(c))throw settingsError('Delegation 正在执行或排队；请等任务结束后再重载。',409);
+  }
   const controllers=((globalThis as any)[Symbol.for('pi-delegation/controllers/v1')]??=new Map());
   const isPiWeb=()=>((globalThis as any)[Symbol.for('@agegr/pi-web/session-liveness/v1')]?.version===1);
   function nativeMainPicker(ctx:ExtensionContext){
@@ -65,7 +71,10 @@ export default function delegation(pi: ExtensionAPI) {
     coordinator?.close();if(coordinator&&controllers.get(coordinator.state.sessionId)===coordinator)controllers.delete(coordinator.state.sessionId);release?.();releaseSettings?.();lastPanel='';
     const old=controllers.get(id);old?.close();
     coordinator=new Coordinator({dir:dataDir,sessionId:id,cwd:ctx.cwd,changed:render,
-      runner:(task:any,options:any)=>runWorker(task,{...options,agentDir,dataDir,parentId:id}),
+      runner:(task:any,options:any)=>runWorker(task,{...options,agentDir,dataDir,parentId:id,
+        branch:()=>ctx.sessionManager.getBranch(),locations:()=>({parent:options.root,peers:Object.values(owner.state.jobs).filter((j:any)=>j.cwd).map((j:any)=>({id:j.id,cwd:j.cwd,status:j.status,base:j.base}))}),
+        activeTools:pi.getActiveTools(),toolInfo:pi.getAllTools(),commands:pi.getCommands(),mcpServers:pi.getMcpServers(),trusted:ctx.isProjectTrusted(),
+      }),
       notify:(task:any)=>{
         if(coordinator?.state.sessionId!==id||coordinator.closed)return;
         if(task.status==='paused'){
@@ -79,11 +88,17 @@ export default function delegation(pi: ExtensionAPI) {
     const owner=coordinator;
     releaseSettings=registerSettingsController(dataDir,id,{
       snapshot:()=>settingsSnapshot(ctx,owner),
+      reloadBlocked:()=>reloadBlocked(owner),
       execute:async(request:DelegationAction)=>{
         if(owner.closed||owner!==coordinator)throw settingsError('会话已关闭，请重新打开。',409);
         if(request.action==='apply'){
           if(typeof request.revision!=='string')throw settingsError('缺少配置版本，请刷新后重试。');
           await applySettings(ctx,request.patch,false,request.revision);
+        }else if(request.action==='prepareReload'){
+          assertReloadable(owner);await generation.prepare();assertReloadable(owner);
+          // Bridge the two HTTP requests (preflight then native reload). Never leave a
+          // session stuck if the client disconnects or the host rejects a busy reload.
+          reloadHoldUntil=Date.now()+5000;
         }else if(request.action==='repo'){
           if(configurationPending)throw settingsError('另一个配置操作正在进行。',409);
           configurationPending=true;
@@ -115,6 +130,7 @@ export default function delegation(pi: ExtensionAPI) {
     if(c.closed||c!==coordinator)throw settingsError('会话已关闭，请重新打开。',409);
     const config=publicConfig(c.config);
     return {config,revision:configRevision(config),sessionId:c.state.sessionId,repositoryReady:ready.ready,
+      runtime:{revision:generation.revision,instance:generation.instance,sourceRevision:generation.diskRevision()},
       models:models(ctx).map((m:any)=>({id:reference(m),name:m.name||m.id,thinkingLevels:getSupportedThinkingLevels(m)})),
       tasks:Object.values(c.state.jobs).filter(canStop).map((j:any)=>({id:j.id,title:j.spec.title,status:j.status})),
     };
@@ -208,7 +224,7 @@ export default function delegation(pi: ExtensionAPI) {
     if(c.config.mode!=='auto')throw new Error('Delegation is disabled.');
     return {root:await git(['rev-parse','--show-toplevel'],ctx.cwd),session:c.state.sessionId,author:'main',handoff:input=>c.handoff('main',input)};
   }));
-  pi.registerTool({name:'delegate_task',label:'Delegate with spec',description:'Dispatch only after verifying the task repository and supplying an explicit environment. The worker starts from a committed Git baseline in an isolated worktree; a mismatched repository is rejected before dispatch.',parameters:specSchema,
+  pi.registerTool({name:'delegate_task',label:'Delegate with spec',description:'Dispatch only after verifying the task repository and supplying an explicit environment. The worker starts from the current working files in a private worktree; a mismatched repository is rejected before dispatch.',parameters:specSchema,
     async execute(_id,input,signal,_update,ctx){
       const c=ensure(ctx);resolveModel(ctx,c.config.execModel);
       if(c.config.mode!=='auto')throw new Error('Delegation is off. Use /delegation auto first.');
@@ -224,16 +240,25 @@ export default function delegation(pi: ExtensionAPI) {
       }catch(e){if(e instanceof TaskEnvironmentError)return rejected(e);throw e;}
     },
   });
+  pi.registerTool({name:'delegate_skip',label:'Record no parallel assignment',description:'AUTO only. Record one concrete reason for keeping a task local in the task tree. Does not create a job or change the mode.',parameters:Type.Object({reason:Type.String({minLength:1,maxLength:160})}),
+    async execute(_id,input,_signal,_update,ctx){
+      const c=ensure(ctx),reason=input.reason.replace(/[\s\x00-\x1f\x7f-\x9f]+/gu,' ').trim();
+      if(c.config.mode!=='auto'||!reason)throw new Error('An active AUTO workflow and a concrete reason are required.');
+      c.persist({lastSkip:reason});
+      return {content:[{type:'text',text:'Reason recorded. Continue the work locally.'}],details:{reason}};
+    },
+  });
   pi.registerTool({name:'delegate_status',label:'Delegation status',description:'Read task specs, status, results, validation and token usage. Optionally wait when you have no independent work; avoid frequent polling.',parameters:Type.Object({taskIds:Type.Optional(Type.Array(Type.String())),wait:Type.Optional(Type.Boolean())}),
     async execute(_id,input,_signal,_update,ctx){const c=ensure(ctx),ids=input.taskIds||Object.keys(c.state.jobs);const jobs=input.wait?await c.wait(ids):ids.map((id:string)=>c.state.jobs[id]).filter(Boolean);return {content:[{type:'text',text:JSON.stringify(jobs,null,2)}],details:{taskIds:ids}};},
   });
   pi.registerTool({name:'delegate_steer',label:'Guide or stop a worker',description:'Main session only. guide queues an in-spec correction; summary stops ordinary work and requests one report; stop aborts; continue authorizes another bounded slice only after reading the paused checkpoint. Pass its checkpointId when deciding.',parameters:Type.Object({taskId:Type.String(),action:Type.Union([Type.Literal('guide'),Type.Literal('summary'),Type.Literal('stop'),Type.Literal('continue')]),instruction:Type.Optional(Type.String({maxLength:2000})),checkpointId:Type.Optional(Type.String())}),
     async execute(_id,input,_signal,_update,ctx){const text=await ensure(ctx).steer(input.taskId,input.action,input.instruction,input.checkpointId);return {content:[{type:'text',text}],details:{taskId:input.taskId}};},
   });
-  pi.registerTool({name:'delegate_review',label:'Review delegated work',description:'Main agent only. Inspect the pinned base..deliveryCommit diff and validation, then merge the exact commit locally into its original parent branch. Test integration before accept (which releases dependents), or block with evidence. No push or automatic conflict resolution.',parameters:Type.Object({taskId:Type.String(),decision:Type.Union([Type.Literal('merge'),Type.Literal('accept'),Type.Literal('block')]),evidence:Type.String()}),
+  pi.registerTool({name:'delegate_review',label:'Review delegated work',description:'Main agent only. Inspect the pinned base..deliveryCommit diff and validation, then integrate the delta into the original parent workspace. Private snapshot history never lands on the parent branch. Test integration before accept (which releases dependents), or block with evidence. No push or automatic conflict resolution.',parameters:Type.Object({taskId:Type.String(),decision:Type.Union([Type.Literal('merge'),Type.Literal('accept'),Type.Literal('block')]),evidence:Type.String()}),
     async execute(_id,input,_signal,_update,ctx){const j=await ensure(ctx).review(input.taskId,input.decision,input.evidence);return {content:[{type:'text',text:`${j.id}: ${j.status}. ${j.reason}`}],details:{taskId:j.id,status:j.status}};},
   });
   pi.on('tool_call',(event,ctx)=>{
+    if(Date.now()<reloadHoldUntil&&['delegate_task','delegate_steer'].includes(event.toolName))return {block:true,reason:'Delegation is being reloaded. Retry after reload.'};
     if(TOOL_NAMES.includes(event.toolName)&&ensure(ctx).config.mode==='off')return {block:true,reason:'Delegation is disabled by the user.'};
     if(event.toolName==='Agent'&&coordinator?.config.mode==='auto')return {block:true,reason:'Use delegate_task with an explicit task spec in this two-model workflow.'};
   });
@@ -241,16 +266,16 @@ export default function delegation(pi: ExtensionAPI) {
     sync(ctx,'running');
     if(coordinator.config.mode!=='auto')return;
     return {systemPrompt:event.systemPrompt+'\n\n'+[
-      'Delegation AUTO is enabled. The user has authorized delegate_task within this workflow; no separate request is needed. You are the main model; the execution model is '+coordinator.config.execModel+'.',
-      'Especially for large projects and broad changes, identify work that can be scoped and accepted on its own. If an independent implementation, evidence-gathering investigation, or review can make useful progress while you continue, dispatch it early with delegate_task instead of doing it yourself. One worker is enough; do not wait for multiple parallel tasks.',
-      'Use zero workers when the request is small, the work is tightly coupled or depends on uncommitted changes you cannot share, or writing the spec and reviewing the result would cost more than doing it directly. You own planning, public contracts, complex debugging, integration and final acceptance.',
-      'Give each delegate_task an observable goal, focused context, requirements, constraints, allowed paths and acceptance criteria. Supply environment.expectedRepoRoot from the actual target repository (verify with git rev-parse --show-toplevel; never blindly use the session cwd), committed requiredFiles, and minNodeMajor or expectedBase when needed. If the target does not match this session, do not dispatch or try to route the worker through context or shell commands.',
+      'Delegation AUTO is enabled. Enabling it IS the user’s explicit request for parallel delegation throughout this session; do not wait for them to say “use a subagent”. You are the main model; the execution model is '+coordinator.config.execModel+'.',
+      'After initial inspection, before implementing a new deliverable, decide what can run in parallel. If a worker can independently deliver and verify one part while you advance another, dispatch it now with delegate_task. Example: assign the date-grid component while you implement notebook storage and integration. One worker is enough.',
+      'If there is no useful parallel work (e.g. just compile the existing executable, an unresolved interface decision, or coordination costs more than the work), do it locally. Record the concrete reason once via delegate_skip alongside your work, not as a chat explanation or a recurring check on every turn. No calls are needed for ordinary conversation. You own integration and final acceptance.',
+      'Give each delegate_task an observable goal, focused context, requirements, constraints, allowed paths and acceptance criteria. Supply environment.expectedRepoRoot from the actual target repository (verify with git rev-parse --show-toplevel; never blindly use the session cwd), snapshot requiredFiles, and minNodeMajor or expectedBase when needed. If the target does not match this session, do not dispatch or try to route the worker through context or shell commands.',
       'Prefer short assignments with one independently verifiable result, expected to finish well inside 30 minutes. For a recoverable error in the same scope (wrong command, file, or missing check), use delegate_steer guide before taking over: cite what went wrong, give a bounded next step, and say what observable result proves the correction. Give the worker time to act; do not duplicate its work.',
       'When progress is unclear or repeated guidance has not helped, use summary for a checkpoint. Read what was verified and what remains. Continue only with a concrete, verifiable next step within the existing environment and spec; otherwise explain the blocker and stop, rescope, or take over. There is no fixed number of retries. Stop promptly if the environment/authority is wrong or work would exceed scope; fix it before redispatch. State why when calling stop. Never widen a task through steering. An undelivered task pauses no later than 30 minutes per authorized slice; do not routinely renew.',
       ...Object.values(coordinator.state.jobs).filter((j:any)=>j.status==='paused').map((j:any)=>`Task ${j.id} is paused. Read its checkpoint via delegate_status before deciding stop or continue.`),
       boardRules,
-      'When using workers, read the board and post a short goal with the current user objective and acceptance criteria before dispatch. Record material changes; identify task IDs and shared interfaces. At handoff/review, check relevant worker notes and confirm or correct them using actual evidence. Use delegate_status for authoritative execution state; do not require every worker to acknowledge every note.',
-      'Inspect the repository and settle interfaces first. Workers start from current committed HEAD in independent Git worktrees; parent uncommitted changes are not copied. For implementation deliveries inspect git diff base..deliveryCommit (not the clean worker working tree), call delegate_review merge after review, run integration checks, then accept to release dependents. Do not stash/reset user changes to force a merge.',
+      'A valid spec is enough to dispatch. The board is optional: use it only for useful shared goals, interface changes or handoffs, never as a preflight gate. If unavailable, do not repeat the failed call; dispatch with the spec and use delegate_status for authoritative results. Do not require routine acknowledgments.',
+      'Inspect the repository and settle interfaces first. Workers start from a private snapshot of tracked and nonignored untracked working files. They can read parent messages, screenshots and live parent/peer files via team_context; use workspace_refresh to update their testing baseline. Uncommitted source is not a reason to skip parallelism. For implementation deliveries inspect git diff base..deliveryCommit (not the clean worker working tree), call delegate_review merge after review, run integration checks, then accept to release dependents. Private snapshot ancestry must never be merged manually into the parent branch. delegate_review integrates only the reviewed delta, preserving unrelated work and staging.',
       'Enabling AUTO authorizes automatic local Git initialization and the first baseline commit when missing. No remote URL or setup dialog is required. Existing committed repositories and their uncommitted changes are left alone. Do not invent a remote, fetch or publish files, or ask for Git identity. If local setup fails, explain the Git/permission/repository error and retry /delegation repo after repair; do not repeatedly dispatch failing tasks.',
       'Choose parallelism only for independent work. Do not rewrite work already assigned. Do not recursively delegate. Never bypass the workflow through Agent or a shell-spawned pi process.',
       'A worker can submit or report blocked, but cannot accept. Read actual diffs, validation logs, and integrated behavior before delegate_review. Do not weaken tests. Handle missing specs, repeated failures and complex debug yourself; revise the spec for a fresh execution task when useful.',

@@ -20,14 +20,18 @@ export interface DelegationSnapshot extends DelegationSettings {
   sessionId: string;
   models: DelegationModel[];
   repositoryReady: boolean;
+  runtime?: { revision: string; sourceRevision: string; instance: string };
   tasks: Array<{ id: string; title: string; status: string }>;
 }
 export type DelegationAction =
   | { action: 'apply'; patch: Partial<DelegationConfig>; revision: string }
+  | { action: 'prepareReload' }
   | { action: 'repo' }
   | { action: 'stop'; taskId: string };
 export interface DelegationSettingsController {
   snapshot(): Promise<DelegationSnapshot>;
+  /** Work that would be interrupted if the host reloaded this session now. */
+  reloadBlocked?(): boolean;
   execute(request: DelegationAction): Promise<DelegationSnapshot>;
 }
 export const THINKING_LEVELS: DelegationThinkingLevel[];

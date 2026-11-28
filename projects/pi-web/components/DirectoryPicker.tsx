@@ -131,10 +131,12 @@ export function DirectoryPicker({ onCancel, onSelect, initialPath, busy = false,
   const backdropPressRef = useRef(false);
   const createBackdropPressRef = useRef(false);
   const pathInputRef = useRef<HTMLInputElement>(null);
+  const pathEditRevision = useRef(0);
   const mountedRef = useRef(false);
 
   // Resolves to the listed folder's path, or null when it could not be listed.
   const navigateTo = useCallback(async (directory?: string): Promise<string | null> => {
+    const revision = pathEditRevision.current;
     setLoading(true);
     setLoadError(null);
     try {
@@ -142,12 +144,13 @@ export function DirectoryPicker({ onCancel, onSelect, initialPath, busy = false,
       const nextPath = data.path ?? directory ?? "/";
       setCurrentPath(nextPath);
       setParentDirectory(data.parentPath ?? null);
-      setPathInput(nextPath);
+      // The initial list can arrive after the user has started typing.
+      if (pathEditRevision.current === revision) setPathInput(nextPath);
       setDirectories(data.directories ?? []);
       setDrives(data.drives ?? null);
       return nextPath;
     } catch (cause) {
-      setLoadError(errorMessage(cause));
+      if (pathEditRevision.current === revision) setLoadError(errorMessage(cause));
       return null;
     } finally {
       setLoading(false);
@@ -216,9 +219,10 @@ export function DirectoryPicker({ onCancel, onSelect, initialPath, busy = false,
   const canNavigateUp = Boolean(parentDirectory) || isWindowsDriveRoot(currentPath);
 
   const handleSelect = async () => {
+    const revision = pathEditRevision.current;
     const path = hasUncommittedPath ? await navigateTo(typedPath) : currentPath;
-    // Cancelled while it browsed: nothing is selected.
-    if (path && mountedRef.current) onSelect(path);
+    // Cancelled or edited while it browsed: nothing is selected.
+    if (path && mountedRef.current && pathEditRevision.current === revision) onSelect(path);
   };
 
   if (!portalTarget) return null;
@@ -287,6 +291,7 @@ export function DirectoryPicker({ onCancel, onSelect, initialPath, busy = false,
             autoComplete="off"
             spellCheck={false}
             onChange={(event) => {
+              pathEditRevision.current++;
               setPathInput(event.target.value);
               setLoadError(null);
             }}

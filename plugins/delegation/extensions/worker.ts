@@ -1,8 +1,9 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { Type } from 'typebox';
-import { createAgentSession, DefaultResourceLoader, ModelRuntime, SessionManager, SettingsManager } from '@earendil-works/pi-coding-agent';
-import { allowedPath, usageFromEntries } from '../lib/core.mjs';
+import { createAgentSession, createCodemodeExtension, createMcpExtension, createToolSearchExtension, DefaultResourceLoader, ModelRuntime, SessionManager, SettingsManager } from '@earendil-works/pi-coding-agent';
+import { allowedPath, run, usageFromEntries } from '../lib/core.mjs';
+import {teamContext} from './team-context.ts';
 import { boardRules, boardToolName, teamBoardTool } from './team-board.ts';
 
 export async function runWorker(task: any, options: any) {
@@ -13,7 +14,21 @@ export async function runWorker(task: any, options: any) {
   if(!model)throw new Error(`Execution model unavailable: ${task.model}`);
   if(!(await runtime.getAvailable()).some(m=>m.provider===model.provider&&m.id===model.id))throw new Error(`No configured credentials for ${task.model}`);
   let report:any,turns=0,session:any,lastError='';
-  const settings=SettingsManager.inMemory({compaction:{enabled:false},retry:{enabled:false},defaultThinkingLevel:task.config.thinking});
+  const active=new Set<string>(options.activeTools), toolInfo=options.toolInfo??[], commands=options.commands??[];
+  const owns=(n:string)=>n.startsWith('delegate_')||['Agent','team_board','worker_report','team_context','workspace_refresh'].includes(n);
+  const reservedSources=new Set(toolInfo.filter((t:any)=>owns(t.name)).map((t:any)=>t.sourceInfo.path));
+  const paths=[...new Set<string>(toolInfo.filter((t:any)=>active.has(t.name)&&!reservedSources.has(t.sourceInfo.path)&&path.isAbsolute(t.sourceInfo.path)).map((t:any)=>t.sourceInfo.path))];
+  const mcp=commands.some((c:any)=>c.name==='mcp')||toolInfo.some((t:any)=>t.name.startsWith('mcp__'));
+  // An ignored project-local MCP configuration is a runtime input, not Git delivery data.
+  const configPath=path.join('.pi','mcp.json'),localConfig=path.join(task.cwd,configPath);
+  if(mcp&&options.trusted&&!fs.existsSync(localConfig)&&fs.existsSync(path.join(root,configPath))&&(await run('git',['check-ignore','-q','--',configPath],{cwd:task.cwd,signal})).code===0){
+    fs.mkdirSync(path.dirname(localConfig),{recursive:true});fs.copyFileSync(path.join(root,configPath),localConfig,fs.constants.COPYFILE_EXCL);
+  }
+  const extensions=[...(mcp?[createMcpExtension()]:[]),...(active.has('codemode')||mcp?[createCodemodeExtension({mode:'on'})]:[]),...(active.has('tool_search')||mcp?[createToolSearchExtension()]:[])];
+  const shell=active.has('powershell')||process.platform==='win32'?'powershell':'bash';
+  const tools=[...new Set([...active].filter(n=>!owns(n)).concat(['read',shell,'grep','find','ls',boardToolName,'team_context','workspace_refresh','worker_report'],task.spec.kind==='analysis'?[]:['edit','write']))];
+  const settings=SettingsManager.inMemory({defaultTools:tools,compaction:{enabled:false},retry:{enabled:false},defaultThinkingLevel:task.config.thinking});
+  settings.setProjectTrusted(options.trusted??false);
   const identity=`You are child agent ${task.id} (${task.model}), responsible for the assigned ${task.spec.kind} task in main session ${parentId}.`;
   const systemPrompt=[
     identity,
@@ -22,17 +37,18 @@ export async function runWorker(task: any, options: any) {
     'If requirements conflict, prerequisites are absent, or scope must grow, call worker_report with status blocked and the precise missing decision. Do not guess a new contract.',
     'Do not delegate, change model/provider settings, modify .git internals, push, publish, merge, or reset unrelated work. Work in the supplied isolated checkout. Leave a reviewable working-tree diff. Do not commit or switch branches: after validation the coordinator creates the pinned delivery commit for the main agent to merge locally.',
     boardRules,
-    'At pickup, read the board for the current goal, peer assignments and relevant questions. Post your task ID/scope or a meaningful update so peers know what you own. Recheck at a shared-interface change or handoff; confirm dependencies with evidence, flag conflicts, and post a concise outcome or blocker before worker_report. No per-turn status or approval ritual.',
+    'Use the board when peer context or an interface handoff would help. A missing or unavailable board is not a blocker: continue from the spec and report via worker_report. Do not repeat failed calls or wait for routine acknowledgments.',
     task.spec.kind==='analysis'?'This is a read-only investigation. Do not modify project files; team_board is the only coordination-write exception.':'Implement the task and run its acceptance checks. Do not weaken tests or acceptance criteria to make them pass.',
     'The main model can steer your next step. Follow guidance within the immutable spec; report a blocker instead of widening scope. Only the main model can steer, stop, or authorize continuation. A progress summary is not delivery.',
     'Before finishing, call worker_report. submitted means ready for main-model review, not accepted. Give concise evidence and blockers; do not paste whole files.',
     `Task ${task.id}. Immutable spec hash ${task.specHash}. Verified environment: ${JSON.stringify(task.environment)}`,
-    'The verified checkout is your only working directory; repoRoot identifies the parent repository, not a place to work. Required files were checked at the baseline, and parent uncommitted changes are not supplied.',
+    'Your checkout starts from the parent working snapshot, including uncommitted source. Write and test in your checkout. Read live parent and peer files at the paths from team_context; that tool also retrieves original messages, screenshots and tool evidence on demand. Use workspace_refresh before testing against newer parent changes; do not copy those edits into your delivery. An analysis assignment means do not modify the project, not that you lack a shell.',
     JSON.stringify(task.spec,null,2),
   ].join('\n\n');
   const loader=new DefaultResourceLoader({
-    cwd:task.cwd,agentDir,settingsManager:settings,noExtensions:true,disabledBuiltinExtensions:['mcp','codemode'],noSkills:true,noPromptTemplates:true,noContextFiles:false,noThemes:true,systemPrompt,
-    extensionFactories:[(pi:any)=>{
+    cwd:task.cwd,agentDir,settingsManager:settings,noExtensions:true,additionalExtensionPaths:paths,additionalSkillPaths:commands.filter((c:any)=>c.source==='skill').map((c:any)=>c.sourceInfo.path),noPromptTemplates:true,noThemes:true,systemPrompt,
+    extensionFactories:[...extensions,(pi:any)=>{
+      for(const server of options.mcpServers??[])pi.registerMcpServer(server.name,server.config);
       pi.on('before_provider_headers',(event:any,ctx:any)=>{
         for(const k of Object.keys(event.headers))if(k.toLowerCase()==='x-session-affinity')delete event.headers[k];
         event.headers['x-session-affinity']=ctx.sessionManager.getSessionId();
@@ -70,8 +86,11 @@ export async function runWorker(task: any, options: any) {
   const manager=task.sessionFile&&fs.existsSync(task.sessionFile)?SessionManager.open(task.sessionFile):SessionManager.create(task.cwd,path.join(dataDir,'sessions'));
   manager.appendCustomEntry('pi-delegation:worker',{parentId,taskId:task.id,model:task.model,specHash:task.specHash});
   const result=await createAgentSession({cwd:task.cwd,agentDir,modelRuntime:runtime,model,thinkingLevel:task.config.thinking,settingsManager:settings,resourceLoader:loader,sessionManager:manager,
-    tools:task.spec.kind==='analysis'?['read','grep','find','ls',boardToolName,'worker_report']:['read','bash','edit','write','grep','find','ls',boardToolName,'worker_report'],
-    customTools:[teamBoardTool(()=>({root,session:parentId,author:task.id,handoff:options.handoff})),{
+    excludeTools:['delegate_*','Agent',...(task.spec.kind==='analysis'?['edit','write']:[])],
+    customTools:[teamContext(options.branch,options.locations,path.join(dataDir,'assets',parentId),model.input?.includes('image')??false),{
+      name:'workspace_refresh',label:'Refresh worker baseline',description:'Three-way refresh from the current parent workspace, preserving your private edits. Call alone, before tests; a conflicting refresh leaves the worktree untouched.',parameters:Type.Object({}),executionMode:'sequential',
+      async execute(){const env=await options.refresh();return {content:[{type:'text',text:JSON.stringify(env)}],details:{environment:env}};},
+    },teamBoardTool(()=>({root,session:parentId,author:task.id,handoff:options.handoff})),{
       name:'worker_report',label:'Submit task report',description:'Submit an implementation for review, or report a blocking spec gap. This does not accept the task.',
       parameters:Type.Object({status:Type.Union([Type.Literal('submitted'),Type.Literal('blocked')]),summary:Type.String(),evidence:Type.Array(Type.String())}),
       async execute(_id:any,input:any){report={...input,at:Date.now()};return {content:[{type:'text',text:'Report recorded. Finish now; the main model will review it.'}],details:{}};},
@@ -98,12 +117,13 @@ export async function runWorker(task: any, options: any) {
     return {summary:response.content.filter(b=>b.type==='text').map(b=>b.text).join('\n'),usage:response.usage};
   };
   try {
+    await session.bindExtensions({});
     if(signal.aborted)throw new Error('Cancelled before worker prompt');
     const guidance=task.pendingGuidance;delete task.pendingGuidance;
     await session.prompt([task.checkpoint?'Continue the same task in its existing worktree. Inspect partial work before acting.':'Execute the task spec. If it cannot be executed as specified, report the exact blocker.',guidance&&`Main-model guidance within the spec: ${guidance}`].filter(Boolean).join('\n'));
     update();
     return {report,usage:usageFromEntries(manager.getEntries()),sessionId:manager.getSessionId(),sessionFile:manager.getSessionFile(),turns:previousTurns+turns,error:lastError||undefined};
   } finally {
-    signal.removeEventListener('abort',abort);unsubscribe();session.dispose();
+    signal.removeEventListener('abort',abort);unsubscribe();try{await session.extensionRunner.emit({type:'session_shutdown',reason:'quit'});}finally{session.dispose();}
   }
 }

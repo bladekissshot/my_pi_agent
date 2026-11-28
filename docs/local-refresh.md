@@ -21,6 +21,8 @@
 
 使用 Node.js 24 或更新版本。需要先将包含此功能的源码构建为独立本地版本；不要在正在运行的发布目录中运行 build。构建方法沿用根目录的 `bootstrap`、`build:pi`、`build:web`。发布目录及其 node_modules/SDK 必须长期保留，不要指向一个会被随意重建或清理的目录。
 
+根目录的 `build:web` 为这种完整目录上的 `next start` 跳过 Next 的源码级依赖扫描，仍保留产物追踪、正常编译、类型检查、静态生成及发布后的健康检查。不要把这种产物用于依赖 `.nft.json` 裁剪文件的部署；在 `projects/pi-web` 下直接运行 `npm run build` 仍保留标准追踪。
+
 外部 Windows PowerShell 中运行（路径为占位示例）：
 
 ```powershell

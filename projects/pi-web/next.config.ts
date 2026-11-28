@@ -46,7 +46,13 @@ const nextConfig: NextConfig = {
       "**/mdast-util-gfm-autolink-literal/lib/index.js": { loaders: [gfmAutolinkEmailLoader] },
     },
   },
-  webpack(config, { isServer }) {
+  webpack(config, { isServer, dev, nextRuntime }) {
+    if (process.env.PI_WEB_LOCAL_FULL_TREE_BUILD === "1" && isServer && nextRuntime === "nodejs" && !dev && !nextConfig.output) {
+      // Full-tree releases do not need Next's source-level NFT scan. Keep the
+      // plugin's emitted-chunk tracing and manifests (Next's proxy needs one).
+      const tracer = config.plugins.find((plugin: object | null) => plugin?.constructor?.name === "TraceEntryPointsPlugin");
+      if (typeof tracer?.tapfinishModules === "function") tracer.tapfinishModules = () => {};
+    }
     if (isServer) {
       config.externals.unshift((
         { request }: { request?: string },
@@ -70,6 +76,7 @@ const nextConfig: NextConfig = {
   serverExternalPackages: [
     ...localRuntimePackages,
     "node-pty",
+    "esbuild",
     "undici",
     "web-push",
   ],

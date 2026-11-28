@@ -27,7 +27,7 @@ interface ListedLivenessProvider {
 interface SessionLivenessRegistry {
   version: typeof SESSION_LIVENESS_PROTOCOL_VERSION;
   register(provider: SessionLivenessProvider): () => void;
-  hasActiveProvider(session: SessionIdentity): boolean;
+  hasActiveProvider(session: SessionIdentity, name?: string): boolean;
   /**
    * For pi-web's debug panel, not part of the extension contract. Optional: a registry made by
    * older code survives a hot reload on globalThis without it.
@@ -71,9 +71,10 @@ function createRegistry(): SessionLivenessRegistry {
         providers.delete(token);
       };
     },
-    hasActiveProvider(session) {
+    hasActiveProvider(session, name) {
       const identities = new Set([session.sessionId, session.sessionFile].filter((value): value is string => Boolean(value)));
       for (const provider of providers.values()) {
+        if (name !== undefined && provider.name !== name) continue;
         if (!identities.has(provider.sessionId) && (!provider.sessionFile || !identities.has(provider.sessionFile))) {
           continue;
         }
@@ -181,6 +182,6 @@ export function registerSessionLivenessProvider(provider: SessionLivenessProvide
   return registry.register(provider);
 }
 
-export function hasActiveSessionLivenessProvider(session: SessionIdentity): boolean {
-  return registry.hasActiveProvider(session);
+export function hasActiveSessionLivenessProvider(session: SessionIdentity, name?: string): boolean {
+  return registry.hasActiveProvider(session, name);
 }

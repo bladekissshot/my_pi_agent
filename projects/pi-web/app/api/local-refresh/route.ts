@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import {
   authorizeRefreshWorker, beginLocalRefresh, clearRefreshDrain, isLocalRefreshRequest,
-  localRefreshStatus, setRefreshDrain,
+  localRefreshActivityCount, localRefreshStatus, setRefreshDrain,
 } from "@/lib/local-refresh";
 import { hasJsonContentType, isApiRequestAllowed } from "@/lib/request-security";
 import { getTerminalStats } from "@/lib/terminal-manager";
@@ -14,7 +14,7 @@ export const dynamic = "force-dynamic";
 // Conservative: refuse restarts during startup, tools, dialogs, detached plugin
 // work, mutating commands or live terminals, not just visible model streaming.
 function blockers(): number {
-  let count = globalThis.__piStartLocks?.size ?? 0;
+  let count = localRefreshActivityCount() + (globalThis.__piStartLocks?.size ?? 0);
   for (const session of globalThis.__piSessions?.values() ?? []) {
     if (session.isRunning() || session.isAwaitingInput() || session.hasLocalRestartBlocker()
       || hasActiveSessionLivenessProvider({ sessionId: session.sessionId, sessionFile: session.inner.sessionFile ?? undefined })) count++;

@@ -52,6 +52,21 @@ export function assertLocalRefreshAdmission(): void {
     throw Object.assign(new Error("Pi Web is restarting; please wait before sending another command"), { status: 503 });
   }
 }
+const activityKey = Symbol.for("pi-web:local-refresh-activity/v1");
+// Next may bundle the panel route and the refresh route separately.
+const activity = ((globalThis as { [activityKey]?: { count: number } })[activityKey] ??= { count: 0 });
+
+export function localRefreshActivityCount(): number {
+  return activity.count;
+}
+
+/** Register non-session work in the same synchronous step as its drain check. */
+export function trackLocalRefreshActivity(): () => void {
+  assertLocalRefreshAdmission();
+  activity.count++;
+  return () => { activity.count--; };
+}
+
 export function localRefreshStatus(blockers: number): LocalRefreshStatus {
   const configured = runtime();
   const current = { webVersion: process.env.NEXT_PUBLIC_APP_VERSION ?? "unknown", sdkVersion: process.env.NEXT_PUBLIC_PI_VERSION ?? "unknown",

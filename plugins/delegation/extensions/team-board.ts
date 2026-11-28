@@ -20,18 +20,29 @@ type BoardContext = { root: string; session: string; author: string; handoff: (i
 export function teamBoardTool(locate: (ctx: ExtensionContext) => BoardContext | Promise<BoardContext>) {
   return {
     name: boardToolName, label: 'Shared team board',
-    description: 'read/post shared Markdown notes (goal is main-only). For directed Q&A post ask+to, then confirm+replyTo. inbox lists only records addressed to you; inbox+questionId reads your exchange. Both board and inbox return 16 per page; use returned before for older entries. No push or wake.',
+    description: 'Optional coordination notes; not required to dispatch or report. Read: {action:"read"}; post: {action:"post",kind,text} (goal is main-only). Omit unused keys. For directed Q&A post ask+to, then confirm+replyTo. inbox lists only records addressed to you; inbox+questionId reads your exchange. Both board and inbox return 16 per page; use returned before for older entries. No push or wake.',
     parameters,
     async execute(_id: string, input: BoardInput, signal: AbortSignal | undefined, _update: unknown, ctx: ExtensionContext) {
       const {root, session, author, handoff} = await locate(ctx);
       signal?.throwIfAborted();
-      if(input.action==='inbox'||input.to!==undefined||input.replyTo!==undefined||input.questionId!==undefined){
-        const data=handoff(input);
+      // Some providers fill every optional key. Only nonblank address fields select a private exchange.
+      const to=input.to?.trim()||undefined, replyTo=input.replyTo?.trim()||undefined, questionId=input.questionId?.trim()||undefined;
+      if(input.action==='inbox'||to||replyTo||questionId){
+        const lookup=input.action==='inbox';
+        const data=handoff({...input,to,replyTo,questionId,
+          before:lookup&&!questionId?input.before:undefined,
+          kind:lookup&&!input.text?.trim()?undefined:input.kind,
+          text:lookup&&!input.text?.trim()?undefined:input.text});
         return {content:[{type:'text' as const,text:JSON.stringify(data)}],details:{handoff:data}};
       }
-      const text = input.action === 'read' ? await readBoard(root, session, input.before, signal)
-        : await withFileMutationQueue(path.join(root, boardName), () => postBoard(root, session, author, input.kind, input.text, signal));
-      return {content: [{type: 'text' as const, text}], details: {board: boardName}};
+      try {
+        const text = input.action === 'read' ? await readBoard(root, session, input.before, signal)
+          : await withFileMutationQueue(path.join(root, boardName), () => postBoard(root, session, author, input.kind, input.text, signal));
+        return {content: [{type: 'text' as const, text}], details: {board: boardName}};
+      } catch (error) {
+        signal?.throwIfAborted();
+        throw new Error(`${error instanceof Error ? error.message : error} Team notes are optional. Do not repeat this call; continue from the task spec.`, {cause:error});
+      }
     },
   };
 }

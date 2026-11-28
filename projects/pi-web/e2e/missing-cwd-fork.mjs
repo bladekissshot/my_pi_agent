@@ -42,11 +42,23 @@ export async function checkMissingCwdFork({ browser, base, artifacts, fixture, a
       await input.fill("E2E draft for the moved project");
       await page.screenshot({ path: join(artifacts, `missing-cwd-fork-${viewport.width}.png`) });
 
-      await banner.getByRole("button", { name: "Fork into another folder…", exact: true }).click();
+      // A slow initial directory list must not replace a destination already typed.
+      const releaseBrowse = Promise.withResolvers();
+      await page.route("**/api/cwd/browse", async (route) => {
+        await releaseBrowse.promise;
+        await route.continue();
+      }, { times: 1 });
       const picker = page.getByRole("dialog", { name: "Select directory" });
-      await picker.waitFor();
       const path = picker.locator("input").first();
-      await path.fill(fixture.moved);
+      try {
+        await banner.getByRole("button", { name: "Fork into another folder…", exact: true }).click();
+        await picker.getByText("Loading directories…", { exact: true }).waitFor();
+        await path.fill(fixture.moved);
+      } finally {
+        releaseBrowse.resolve();
+      }
+      await picker.getByText("Loading directories…", { exact: true }).waitFor({ state: "hidden" });
+      assert.equal(await path.inputValue(), fixture.moved);
       const forkResponse = page.waitForResponse((response) =>
         new URL(response.url()).pathname === `/api/sessions/${fixture.id}/fork` && response.request().method() === "POST");
       await picker.getByRole("button", { name: "Select this folder", exact: true }).click();

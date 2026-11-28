@@ -45,33 +45,55 @@ test('repository mismatch and stale explicit baseline are rejected before record
   assert.equal(fs.existsSync(c.cwd+'-pi-workers'),false);
   assert.equal(starts,0);
 });
-test('worker uses a canonical worktree and only starts when committed inputs and the Node requirement exist',async t=>{
+test('worker verifies inputs against the working snapshot and checks the Node requirement',async t=>{
   const seen=[];
   const c=await fixture(t,async j=>{seen.push(j.environment);return submitted;});
   const alias=path.join(path.dirname(c.cwd),'alias');
   fs.symlinkSync(c.cwd,alias,process.platform==='win32'?'junction':'dir');
   fs.writeFileSync(path.join(c.cwd,'only-in-parent.txt'),'uncommitted');
-  const missing=await submit(c,{}, {requiredFiles:['only-in-parent.txt']});
+  const missing=await submit(c,{}, {requiredFiles:['missing.txt']});
   await done(c,missing.id);
-  assert.equal(missing.status,'blocked');assert.equal(missing.blockedBy,'environment');assert.match(missing.reason,/Parent uncommitted files are not copied/);
+  assert.equal(missing.status,'blocked');assert.equal(missing.blockedBy,'environment');assert.match(missing.reason,/missing\.txt/);
   const badNode=await submit(c,{}, {minNodeMajor:999});
   await done(c,badNode.id);
   assert.equal(badNode.status,'blocked');assert.equal(badNode.blockedBy,'environment');assert.match(badNode.reason,/Node.js 999\+/);
   assert.equal(seen.length,0);
   const base=await git(['rev-parse','HEAD'],c.cwd);
-  const ok=await submit(c,{kind:'analysis',acceptance:[{description:'Report evidence',expected:'Records required file'}]}, {expectedRepoRoot:alias,expectedBase:base,minNodeMajor:22});
+  const ok=await submit(c,{kind:'analysis',acceptance:[{description:'Report evidence',expected:'Records required file'}]}, {expectedRepoRoot:alias,expectedBase:base,minNodeMajor:22,requiredFiles:['only-in-parent.txt']});
   await done(c,ok.id);
   assert.equal(ok.status,'review',ok.reason);
   assert.equal(seen.length,1);
   assert.equal(seen[0].repoRoot,fs.realpathSync.native(c.cwd));
   assert.equal(seen[0].checkout,fs.realpathSync.native(ok.cwd));
-  assert.equal(seen[0].base,base);assert.match(seen[0].nodeVersion,/^v\d+/);
+  assert.equal(ok.parentHead,base);assert.equal(seen[0].base,ok.base);assert.match(seen[0].nodeVersion,/^v\d+/);
+});
+test('worker edits an untracked source while parent edits it too; only the reviewed delta lands, index stays intact',async t=>{
+  const src='settings.ts',original='theme=light\n//1\n//2\n//3\nsize=10\n';
+  const c=await fixture(t,async j=>{
+    assert.equal(fs.readFileSync(path.join(j.cwd,src),'utf8').replaceAll('\r\n','\n'),original);
+    fs.writeFileSync(path.join(j.cwd,src),original.replace('size=10','size=25'));return submitted;
+  });
+  fs.writeFileSync(path.join(c.cwd,src),original);
+  fs.writeFileSync(path.join(c.cwd,'hello.txt'),'staged');await git(['add','hello.txt'],c.cwd);
+  fs.writeFileSync(path.join(c.cwd,'hello.txt'),'unstaged');
+  const index=await git(['write-tree'],c.cwd),head=await git(['rev-parse','HEAD'],c.cwd);
+  const j=await submit(c,{allowedPaths:[src],acceptance:[{description:'settings exists',command:'node --version',expected:'0'}]},{requiredFiles:[src]});
+  await done(c,j.id);assert.equal(j.status,'review',j.reason);assert.deepEqual(j.changedFiles,[src]);
+  const evidence='Reviewed the exact settings delta and checked both independent edits.';
+  fs.writeFileSync(path.join(c.cwd,src),original.replace('size=10','size=50'));
+  await assert.rejects(c.review(j.id,'merge',evidence),/conflict/i);
+  assert.match(fs.readFileSync(path.join(c.cwd,src),'utf8'),/size=50/);
+  fs.writeFileSync(path.join(c.cwd,src),original.replace('light','dark'));
+  await c.review(j.id,'merge',evidence);await c.review(j.id,'merge',evidence);await c.review(j.id,'accept',evidence);
+  assert.equal(fs.readFileSync(path.join(c.cwd,src),'utf8').replaceAll('\r\n','\n'),original.replace('light','dark').replace('10','25'));
+  assert.equal(await git(['write-tree'],c.cwd),index);assert.equal(await git(['rev-parse','HEAD'],c.cwd),head);
+  assert.equal(fs.readFileSync(path.join(c.cwd,'hello.txt'),'utf8'),'unstaged');
 });
 test('an explicit baseline for a queued task is checked again before any worker checkout',async t=>{
-  const release=Promise.withResolvers();let calls=0;
-  const c=await fixture(t,async j=>{calls++;await release.promise;fs.writeFileSync(path.join(j.cwd,'hello.txt'),'hello');return submitted;},{maxConcurrent:1});
+  const release=Promise.withResolvers(),started=Promise.withResolvers();let calls=0;
+  const c=await fixture(t,async j=>{calls++;started.resolve();await release.promise;fs.writeFileSync(path.join(j.cwd,'hello.txt'),'hello');return submitted;},{maxConcurrent:1});
   try{
-    const first=await submit(c);
+    const first=await submit(c);await started.promise;
     const queued=await submit(c,{}, {expectedBase:await git(['rev-parse','HEAD'],c.cwd)});
     assert.equal(queued.status,'queued');
     await git(['commit','--allow-empty','-qm','changed while queued'],c.cwd);
@@ -79,6 +101,27 @@ test('an explicit baseline for a queued task is checked again before any worker 
     assert.equal(queued.status,'blocked');assert.equal(queued.blockedBy,'environment');assert.match(queued.reason,/Baseline mismatch/);
     assert.equal(queued.worktreeReady,undefined);assert.equal(calls,1);
   }finally{release.resolve();}
+});
+test('refresh incorporates new parent inputs without counting them as worker edits',async t=>{
+  const c=await fixture(t,async(j,{refresh})=>{
+    fs.writeFileSync(path.join(j.cwd,'hello.txt'),'hello');
+    fs.writeFileSync(path.join(c.cwd,'interface.ts'),'new API');
+    const env=await refresh();assert.equal(env.base,j.base);
+    assert.equal(fs.readFileSync(path.join(j.cwd,'interface.ts'),'utf8'),'new API');return submitted;
+  });
+  const j=await submit(c);await done(c,j.id);assert.equal(j.status,'review',j.reason);assert.deepEqual(j.changedFiles,['hello.txt']);
+});
+test('simultaneous integrations into a dirty parent both land and leave staging intact',async t=>{
+  const c=await fixture(t,async j=>{fs.writeFileSync(path.join(j.cwd,j.spec.title),j.spec.title);return submitted;});
+  fs.writeFileSync(path.join(c.cwd,'hello.txt'),'parent');
+  const submitFile=title=>submit(c,{title,allowedPaths:[title],acceptance:[{description:'file exists',command:`node -e "require('fs').accessSync('${title}')"`,expected:'0'}]});
+  const [a,b]=await Promise.all([submitFile('search.ts'),submitFile('settings.ts')]);
+  await Promise.all([done(c,a.id),done(c,b.id)]);
+  const evidence='Reviewed delivery and its isolated test result.';
+  await Promise.all([c.review(a.id,'merge',evidence),c.review(b.id,'merge',evidence)]);
+  for(const j of [a,b])assert.equal(fs.readFileSync(path.join(c.cwd,j.spec.title),'utf8'),j.spec.title);
+  fs.writeFileSync(path.join(c.cwd,'search.ts'),'changed again');await assert.rejects(c.review(a.id,'accept',evidence),/not integrated/);
+  await c.review(b.id,'accept',evidence);assert.equal(await git(['show',':hello.txt'],c.cwd),'before');
 });
 test('path globs handle nested files, regex punctuation, and traversal',()=>{
   for(const p of ['src/a.ts','src/nested/a.ts'])assert(allowedPath(p,['src/**/*.ts']));

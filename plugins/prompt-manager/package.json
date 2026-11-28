@@ -10,6 +10,7 @@
       "import": "./lib/core.mjs"
     }
   },
+  "piWeb": { "apiVersion": 1 },
   "pi": {
     "extensions": [
       "./extensions/prompts.ts"
@@ -29,6 +30,7 @@
   },
   "files": [
     "extensions",
+    "web",
     "lib",
     "presets",
     "README.md",

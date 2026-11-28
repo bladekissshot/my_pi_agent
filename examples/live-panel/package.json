@@ -1,0 +1,6 @@
+{
+  "name": "example-live-panel",
+  "version": "1.0.0",
+  "private": true,
+  "piWeb": { "apiVersion": 1 }
+}
