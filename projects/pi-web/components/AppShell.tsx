@@ -973,9 +973,10 @@ export function AppShell() {
       suppressCwdBumpRef.current = false;
       return;
     }
-    // The server may hydrate a normalized key after a custom cwd is already
-    // active. Updating identity for the exact same cwd is not a user switch.
-    if (currentFreshCwd === cwd && currentProject !== newProject) return;
+    // The sidebar can report the newly selected session's cwd before its
+    // catalogue row or worktree listing supplies the canonical project key.
+    // Its raw path can differ from the key already adopted by a pick or fork.
+    if ((currentFreshCwd === cwd || selectedSession?.cwd === cwd) && currentProject !== newProject) return;
     // Existing sessions stay open when the worktree selector moves within the
     // same project. A fresh composer must remount when its effective cwd moves,
     // otherwise its already-created runtime would keep sending to the old cwd.
