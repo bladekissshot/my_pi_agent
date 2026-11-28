@@ -54,7 +54,7 @@
   "homepage": "https://github.com/bladekissshot/my_pi_agent/tree/main/plugins/delegation",
   "private": true,
   "devDependencies": {
-    "@earendil-works/pi-coding-agent": "1.5.2",
+    "@earendil-works/pi-coding-agent": "1.7.0",
     "typebox": "1.3.27"
   }
 }

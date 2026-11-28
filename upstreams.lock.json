@@ -6,7 +6,7 @@
       "remote": "upstream-pi",
       "url": "https://github.com/earendil-works/pi.git",
       "prefix": "projects/pi",
-      "ref": "2126569de40d5595dd3f41f7af126001f04c1de0",
+      "ref": "main",
       "commit": "2126569de40d5595dd3f41f7af126001f04c1de0",
       "snapshotCommits": [
         "7d44d5554b48b839f17bc7de805a0e5466792b06",
@@ -18,11 +18,12 @@
       "remote": "upstream-pi-web",
       "url": "https://github.com/agegr/pi-web.git",
       "prefix": "projects/pi-web",
-      "ref": "v0.17.0",
-      "commit": "174bff967807cdb59abb0204198d3d7cc19c862d",
+      "ref": "v0.20.0",
+      "commit": "ef517d7c86c6f2fbc66a901d6ff2f2215f905116",
       "snapshotCommits": [
         "9015d10a49b0eca52fcfc5cd5c639ca25ab414f3",
-        "6dffeff9d41edc98727e0af44e704fa0f228bc65"
+        "6dffeff9d41edc98727e0af44e704fa0f228bc65",
+        "b18e852350bb8069317eb3488cd8d436dbc40db1"
       ]
     }
   }

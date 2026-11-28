@@ -1688,6 +1688,7 @@ export const enLocale: LocalePlugin = {
     "files.markdownUnsaved": "Unsaved changes",
     "files.markdownReload": "Reload from disk",
     "files.markdownDiscard": "Discard your unsaved Markdown changes?",
+    "files.markdownResolveBeforeMove": "Save or discard your Markdown draft before moving, renaming, or deleting this entry.",
     "files.markdownLoadFailed": "Could not open Markdown for editing",
     "files.markdownSaveFailed": "Could not save Markdown",
     "files.markdownConflict": "The file changed on disk. Your draft is still here. Copy your changes before reloading from disk.",

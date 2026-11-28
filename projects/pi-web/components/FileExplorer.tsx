@@ -92,6 +92,7 @@ interface Props {
    */
   fileManager?: { label: string; reveal: (path: string) => Promise<string | null> };
   /** An entry moved or was renamed here, so open tabs of it can follow. */
+  entryMutationBlockReason?: (path: string) => string | undefined;
   onEntryMoved?: (from: string, to: string) => void;
   onEntryDeleted?: (path: string) => void;
 }
@@ -1030,6 +1031,7 @@ export const FileExplorer = forwardRef<FileExplorerHandle, Props>(function FileE
   fileSearchOpen = false,
   onFileSearchOpenChange,
   showHidden = false,
+  entryMutationBlockReason,
   onEntryMoved,
   onEntryDeleted,
   onToast,
@@ -1351,6 +1353,8 @@ export const FileExplorer = forwardRef<FileExplorerHandle, Props>(function FileE
   // Paths stay the explorer's own (lexical) ones: the server answers with real
   // paths, which differ under a linked cwd (`/tmp` → `/private/tmp`).
   const performMove = useCallback(async (from: string, directory: string, name: string, renamed: boolean, undo = false) => {
+    const blocked = entryMutationBlockReason?.(from);
+    if (blocked) { notify({ message: blocked }); return; }
     const to = joinFilePath(directory, name);
     try {
       await moveFileEntry(from, directory, name);
@@ -1371,7 +1375,7 @@ export const FileExplorer = forwardRef<FileExplorerHandle, Props>(function FileE
     } catch (failure) {
       notify({ message: errorMessage(failure) });
     }
-  }, [cwd, notify, onEntryMoved, remapExpanded, t]);
+  }, [cwd, entryMutationBlockReason, notify, onEntryMoved, remapExpanded, t]);
   const performMoveRef = useRef(performMove);
   performMoveRef.current = performMove;
 
@@ -1419,6 +1423,8 @@ export const FileExplorer = forwardRef<FileExplorerHandle, Props>(function FileE
   }), [creatingIn, cwd, draggingPath, handleToggleExpanded, menuPath, mobile, notify, performMove, renamingPath]);
 
   const deleteNode = useCallback((node: FileNode) => {
+    const blocked = entryMutationBlockReason?.(node.fullPath);
+    if (blocked) { notify({ message: blocked }); return; }
     deleteFileEntry(node.fullPath)
       .then(() => {
         onEntryDeleted?.(node.fullPath);
@@ -1426,7 +1432,7 @@ export const FileExplorer = forwardRef<FileExplorerHandle, Props>(function FileE
         notify({ message: t("files.deletedEntry", { name: node.name }) });
       })
       .catch((failure) => notify({ message: errorMessage(failure) }));
-  }, [notify, onEntryDeleted, t]);
+  }, [entryMutationBlockReason, notify, onEntryDeleted, t]);
 
   // The session rows' menu, with a file's actions: what is done to the entry
   // first, then where it is and what it is called, Delete last in red.

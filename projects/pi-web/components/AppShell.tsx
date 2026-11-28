@@ -12,7 +12,7 @@ import { FileViewer } from "./FileViewer";
 import type { MarkdownEditSession } from "./MarkdownEditor";
 import { TabBar, type Tab } from "./TabBar";
 import { movePanelTab, orderPanelTabs } from "@/lib/panel-tab-order";
-import { dropDeletedFileTabs, openFileTab, retargetFileTabId, retargetFileTabs, saveFileViewerState, saveParkedFileViewerState, switchFileWorkspace, type ParkedFileWorkspace } from "./file-tab-state";
+import { dropDeletedFileTabs, movedFilePath, openFileTab, retargetFileTabId, retargetFileTabs, saveFileViewerState, saveParkedFileViewerState, switchFileWorkspace, type ParkedFileWorkspace } from "./file-tab-state";
 import { SettingsPanel, SettingsSectionIcon } from "./SettingsPanel";
 import { ProjectTrustDialog, type ProjectTrustFailure } from "./ProjectTrustDialog";
 import { BranchNavigator, hasSessionBranches } from "./BranchNavigator";
@@ -1401,9 +1401,23 @@ export function AppShell() {
     if (isMobile) setSidebarOpen(false);
   }, [isMobile]);
 
+  const fileEntryMutationBlockReason = useCallback((entry: string) => {
+    for (const [path, draft] of markdownEdits) {
+      if ((draft.dirty || draft.saving) && movedFilePath(path, entry, entry) !== null) {
+        return translate("files.markdownResolveBeforeMove");
+      }
+    }
+  }, [markdownEdits, translate]);
+
   // The explorer moved, renamed or deleted an entry: open tabs of it (or of
   // anything below a folder) follow it or close, parked workspaces included.
   const handleFileEntryMoved = useCallback((from: string, to: string) => {
+    for (const [path, draft] of Array.from(markdownEdits)) {
+      const nextPath = movedFilePath(path, from, to);
+      if (nextPath === null || nextPath === path) continue;
+      markdownEdits.delete(path);
+      markdownEdits.set(nextPath, draft);
+    }
     setFileTabs((prev) => retargetFileTabs(prev, from, to));
     setActiveFileTabId((id) => (id ? retargetFileTabId(id, from, to) : id));
     setPanelTabOrder((order) => order.map((id) => retargetFileTabId(id, from, to)));
@@ -1414,9 +1428,12 @@ export function AppShell() {
         activeTabId: workspace.activeTabId ? retargetFileTabId(workspace.activeTabId, from, to) : null,
       });
     }
-  }, []);
+  }, [markdownEdits]);
 
   const handleFileEntryDeleted = useCallback((deleted: string) => {
+    for (const [path, draft] of markdownEdits) {
+      if (movedFilePath(path, deleted, deleted) !== null && !draft.dirty && !draft.saving) markdownEdits.delete(path);
+    }
     const remaining = dropDeletedFileTabs(fileTabs, deleted);
     if (remaining !== fileTabs) {
       setFileTabs(remaining);
@@ -1432,7 +1449,7 @@ export function AppShell() {
       const activeTabId = tabs.some((tab) => tab.id === workspace.activeTabId) ? workspace.activeTabId : tabs.at(-1)?.id ?? null;
       fileWorkspaceStatesRef.current.set(key, { ...workspace, tabs, activeTabId, open: workspace.open && activeTabId !== null });
     }
-  }, [agentTabs, fileTabs, terminalTabs]);
+  }, [agentTabs, fileTabs, markdownEdits, terminalTabs]);
 
   const handleOpenLinkedFile = useCallback((filePath: string, target?: FileLinkTarget) => {
     handleOpenFile(filePath, getFileName(filePath), { sourceSessionId: selectedSession?.id ?? null, target });
@@ -1777,6 +1794,7 @@ export function AppShell() {
         onOpenFile={handleOpenFile}
         onFileEntryMoved={handleFileEntryMoved}
         onFileEntryDeleted={handleFileEntryDeleted}
+        fileEntryMutationBlockReason={fileEntryMutationBlockReason}
         onOpenTerminal={handleOpenTerminal}
         explorerRefreshKey={explorerRefreshKey}
         onExplorerRefresh={handleExplorerRefresh}

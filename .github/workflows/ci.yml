@@ -28,7 +28,7 @@ jobs:
       - run: npm run check:web
       - name: JSON response regression tests
         working-directory: projects/pi-web
-        run: node --experimental-strip-types --test lib/json-response.test.mjs
+        run: node --experimental-strip-types --test --test-name-pattern="leaves compression to Next" app/api/sessions/runtime-route.test.mjs
       - name: Worktree path compatibility
         working-directory: projects/pi-web
         run: node --experimental-strip-types --test --test-name-pattern="main and linked|Windows short-path" lib/worktree.test.mjs

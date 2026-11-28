@@ -8,7 +8,7 @@
 - `scripts/`: upstream synchronization, verification and local build orchestration.
 - `upstreams.lock.json`: reviewed upstream versions and commits.
 
-当前上游基线：Pi 1.5.2、Pi Web 0.17.0（最初导入为 Pi 1.5.0、Pi Web 0.15.0）。当前本地修改见 [docs/local-changes.md](docs/local-changes.md)。完整上游版本、commit 和子树快照记录在 `upstreams.lock.json`。本次升级的适配、验证及运行注意事项见 [docs/upstream-2026-11.md](docs/upstream-2026-11.md)。
+当前上游基线：Pi 主干 `2126569d`（SDK 1.7.0）、Pi Web 0.20.0。当前本地修改见 [docs/local-changes.md](docs/local-changes.md)，本次同步记录见 [docs/upstream-2026-11-28.md](docs/upstream-2026-11-28.md)。完整上游版本、commit 和子树快照记录在 `upstreams.lock.json`。
 
 ## 构建和验证
 
@@ -29,11 +29,11 @@ npm run build:web
 ## 分别同步上游
 
 ```sh
-npm run sync:pi -- v1.5.2
-npm run sync:pi-web -- v0.17.0
+npm run sync:pi -- main
+npm run sync:pi-web -- v0.20.0
 ```
 
-示例中的 tag 换成要同步的版本。脚本要求工作区干净，会补齐对应 remote、创建 `codex/sync-*` 分支、合并一个子树并更新版本记录。已在当前版本则不创建分支。冲突保留供你解决，脚本不会自动合并到 main 或推送。同步后运行相关检查，再集成该分支。
+示例中的分支或 tag 换成已审阅的上游版本，也可传入完整 commit。脚本要求工作区干净，会补齐对应 remote、创建 `codex/sync-*` 分支、合并一个子树并更新版本记录。已在当前版本则不创建分支。冲突保留供你解决，脚本不会自动合并到 main 或推送。同步后运行相关检查，再集成该分支。
 
 ## 本地运行
 

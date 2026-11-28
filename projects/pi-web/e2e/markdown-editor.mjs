@@ -40,6 +40,17 @@ try {
   await editor.press(process.platform === "darwin" ? "Meta+Shift+z" : "Control+y");
   assert.match(await editor.innerText(), /浏览器保存/);
 
+  // The upstream file tree must not rename a file out from under its draft.
+  const fileRow = page.locator(".file-tree-row").filter({ hasText: "test note.MD" });
+  await fileRow.click({ button: "right" });
+  await page.getByRole("menuitem", { name: /^Rename/ }).click();
+  const rename = page.locator(".file-tree-rename");
+  await rename.fill("renamed.MD");
+  await rename.press("Enter");
+  await page.getByText("Save or discard your Markdown draft", { exact: false }).waitFor();
+  assert.equal(await fs.readFile(markdown, "utf8"), initial);
+  assert.match(await editor.innerText(), /浏览器保存/);
+
   await panel.getByRole("button", { name: "Preview", exact: true }).click();
   await panel.getByRole("heading", { name: "Before", exact: true }).waitFor();
   assert.equal(await fs.readFile(markdown, "utf8"), initial);

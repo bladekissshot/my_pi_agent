@@ -1688,6 +1688,7 @@ export const zhCNLocale: LocalePlugin = {
     "files.markdownUnsaved": "有未保存的修改",
     "files.markdownReload": "从磁盘重新加载",
     "files.markdownDiscard": "丢弃未保存的 Markdown 修改？",
+    "files.markdownResolveBeforeMove": "移动、重命名或删除此项前，请先保存或丢弃 Markdown 草稿。",
     "files.markdownLoadFailed": "无法打开 Markdown 编辑器",
     "files.markdownSaveFailed": "无法保存 Markdown",
     "files.markdownConflict": "磁盘上的文件已变更，草稿仍保留。请先复制你的修改，再从磁盘重新加载。",
