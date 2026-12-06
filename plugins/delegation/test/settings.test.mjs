@@ -14,37 +14,36 @@ function temporary(t) {
 
 test('settings reject invalid or hidden fields before writing any preference', t => {
   const dir = temporary(t);
-  for (const patch of [null, [], { maxConcurrent: 1.5 }, { maxConcurrent: 9 }, { maxTurns: 16 }, { taskTimeoutMs: 9999 }, { taskTimeoutMs: Infinity }, { panel: 'false' }, { execThinking: 'turbo' }, { execModel: 'worker' }, { execModel: 'p/a\n' }, { unknown: 1 }, JSON.parse('{"__proto__":{}}')]) {
+  for (const patch of [null, [], { maxConcurrent: 1.5 }, { maxConcurrent: 33 }, { maxTurns: 16 }, { taskTimeoutMs: 9999 }, { taskTimeoutMs: Infinity }, { panel: 'false' }, { execThinking: 'turbo' }, { execModel: 'worker' }, { execModel: 'p/a\n' }, { mode: 'on' }, { unknown: 1 }, JSON.parse('{"__proto__":{}}')]) {
     assert.throws(() => saveDefaultSettings(dir, patch));
     assert.equal(fs.existsSync(path.join(dir, 'config.json')), false);
   }
-  assert.deepEqual(validateConfigPatch({ mode: 'auto', execModel: 'provider/nested/model:tag', maxConcurrent: 8, taskTimeoutMs: 3600000 }), { mode: 'auto', execModel: 'provider/nested/model:tag', maxConcurrent: 8, taskTimeoutMs: 3600000 });
+  assert.deepEqual(validateConfigPatch({ mode: 'auto', execModel: 'provider/nested/model:tag', maxConcurrent: 16, taskTimeoutMs: 7200000 }), { mode: 'auto', execModel: 'provider/nested/model:tag', maxConcurrent: 16, taskTimeoutMs: 7200000 });
 });
 
-test('defaults cannot opt another session into AUTO and preserve unknown stored fields', t => {
+test('AUTO can be the default for new sessions; unknown stored fields survive', t => {
   const dir = temporary(t);
-  atomicJson(path.join(dir, 'config.json'), { ...DEFAULTS, mode: 'auto', futureSetting: 'keep' });
+  atomicJson(path.join(dir, 'config.json'), { ...DEFAULTS, futureSetting: 'keep' });
   const before = readDefaultSettings(dir);
   assert.equal(before.config.mode, 'off');
   assert.equal('futureSetting' in before.config, false);
-  assert.throws(() => saveDefaultSettings(dir, { mode: 'auto' }));
-  const after = saveDefaultSettings(dir, { execModel: 'local/worker', execThinking: 'high', taskTimeoutMs: 20000 }, before.revision);
-  assert.equal(after.config.mode, 'off');
+  const after = saveDefaultSettings(dir, { mode: 'auto', execModel: 'local/worker', execThinking: 'high', taskTimeoutMs: 20000 }, before.revision);
+  assert.equal(after.config.mode, 'auto');
   assert.notEqual(after.revision, before.revision);
   assert.equal(JSON.parse(fs.readFileSync(path.join(dir, 'config.json'))).futureSetting, 'keep');
   assert.throws(() => saveDefaultSettings(dir, { panel: false }, before.revision), { status: 409 });
   assert.deepEqual(readDefaultSettings(dir), after);
 });
 
-test('a legacy AUTO default never enables a new coordinator, restored session opt-in survives', t => {
+test('a new coordinator starts with the default mode; a session choice survives restart', t => {
   const dir = temporary(t);
   atomicJson(path.join(dir, 'config.json'), { ...DEFAULTS, mode: 'auto' });
   const fresh = new Coordinator({ dir, cwd: dir, sessionId: 'fresh', runner: async () => ({}) });
-  assert.equal(fresh.config.mode, 'off');
-  fresh.configure({ mode: 'auto' });
+  assert.equal(fresh.config.mode, 'auto');
+  fresh.configure({ mode: 'off' });
   fresh.close();
   const restored = new Coordinator({ dir, cwd: dir, sessionId: 'fresh', runner: async () => ({}) });
-  assert.equal(restored.config.mode, 'auto');
+  assert.equal(restored.config.mode, 'off');
   restored.close();
 });
 

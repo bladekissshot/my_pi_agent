@@ -19,12 +19,15 @@ export interface DelegationModel {
 export interface DelegationSnapshot extends DelegationSettings {
   sessionId: string;
   models: DelegationModel[];
+  /** Always true: Git is no longer required. Kept for older Web hosts. */
   repositoryReady: boolean;
+  defaults?: DelegationSettings;
   runtime?: { revision: string; sourceRevision: string; instance: string };
   tasks: Array<{ id: string; title: string; status: string }>;
 }
 export type DelegationAction =
   | { action: 'apply'; patch: Partial<DelegationConfig>; revision: string }
+  | { action: 'saveDefaults'; patch: Partial<DelegationConfig>; revision: string }
   | { action: 'prepareReload' }
   | { action: 'repo' }
   | { action: 'stop'; taskId: string };

@@ -9,7 +9,7 @@ const imageSuffix:Record<string,string>={'image/jpeg':'jpg','image/png':'png','i
 // evidence, not calls to replay. Never serialize thinking blocks/provider metadata.
 export function teamContext(getBranch:()=>any[],locations:()=>unknown,assetDir:string,vision:boolean){
   return {name:'team_context',label:'Parent conversation and live workspaces',
-    description:'List recent parent messages (before=oldest id for another page) and live parent/peer directories. Use id to read the original text, calls, results and image attachments. offset pages long text. Read files at the returned absolute paths; write only in your own checkout.',
+    description:'Read the lead agent\'s conversation and see the team. Without id: recent parent messages (before=oldest id pages back) plus the lead\'s workspace and every peer task (id, title, status, model, paths). With id: the original message text, tool calls, results and images (offset pages long text). The workspace is shared: read any file directly.',
     parameters:Type.Object({id:Type.Optional(Type.String()),before:Type.Optional(Type.String()),offset:Type.Optional(Type.Integer({minimum:0})),image:Type.Optional(Type.Integer({minimum:0}))}),
     async execute(_id:string,input:{id?:string,before?:string,offset?:number,image?:number}){
       const branch=getBranch(),edits=new Map(branch.filter(e=>e.type==='context_edit').map(e=>[e.targetId,e.replacement]));

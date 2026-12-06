@@ -13,21 +13,19 @@ npm run check
 
 开发依赖固定了 Pi SDK 版本，安装仅用于本地开发/CI。作为 Pi package 使用时直接 `pi install`，不需要手工安装另一份 SDK。
 
-- `npm test`：核心 spec、调度、隔离、检查、验收、取消及恢复测试，以及无仓库/无提交项目的自动本地准备、临时提交身份、重复调用、缺少 Git 时的报错、显式远程导入与本地文件保留测试。
-- `npm run test:integration`：真实 SDK + 本地模拟 HTTP 服务；不使用密钥，不产生付费请求。包含零输入/零确认的本地基线准备、重复开启、随后委派、普通主会话及子会话 Header、Widget、完成通知的验证。
+- `npm test`：spec 校验、并行调度与排队、依赖、未报告提醒、验收命令失败自动返工、阻塞后恢复、reject 返工、取消、重启恢复、旧版运行记录兼容；共享工作区的过期整文件写入保护和 git 改写命令拦截；默认设置（含默认 AUTO）。
+- `npm run test:integration`：真实 SDK + 本地模拟 HTTP 服务，不使用密钥。主会话一次派出两个 worker，二者同时修改同一个文件，验证两处修改都保留、过期的整文件覆盖被拒绝、验收命令执行、报告送达主会话；另含插件代码热重载和会话 Header 测试。
 - `bash scripts/build-macos.sh`：构建浏览器入口，不启动/替换本机服务。
 
-也可设置 `PI_SDK_PATH` 为已安装 Pi 的 `dist/index.js` 绝对路径运行集成测试。CI 在 Linux/macOS 上执行前两类测试，在 macOS 上构建入口。核心、仓库准备和 SDK 模拟测试已在 Windows + Node 24 + Git 上验证；Windows 进程树取消仍需单独验证。
+也可设置 `PI_SDK_PATH` 为已安装 Pi 的 `dist/index.js` 绝对路径运行集成测试。
 
-真实提供方测试必须显式开启，并选择自己的模型；会产生调用费用：
+真实提供方的端到端测试会产生调用费用，需显式指定 agent 目录（复制其 models.json/auth.json 到临时目录使用）：
 
 ```sh
-PI_LIVE_TEST=1 PI_MAIN_MODEL=provider/main-model PI_EXEC_MODEL=provider/exec-model npm run test:live
+PI_LIVE_AGENT_DIR=~/.pi/agent PI_LIVE_MAIN=modelhub/deepseek-flash PI_LIVE_WORKER=modelhub/deepseek-flash npm run test:live
 ```
 
-设置 `PI_LIVE_SCENARIO=handoff` 可改为一次定向问答：真实主模型派一项只读任务并提问，真实 worker 读取临时契约后答复，主模型按问题 ID 取回证据。接手时序由测试控制，不模拟模型输出或自动唤醒。主、子模型可选同一个模型以控制费用。
-
-默认场景读取当前 Pi 认证与模型配置，在私有临时目录创建两项实施任务和一项缺少契约的只读任务，结束后清理测试目录。不会推送、修改原项目或改变正式默认模型。
+它在临时目录里提出一个包含四个独立模块的需求，但**不提委派**；通过条件是主模型自行派出至少两个任务、worker 并行运行、全部验收、最终 `npm test` 通过。`PI_LIVE_KEEP=1` 在失败时保留临时目录以便排查。
 
 ## 模型配置
 

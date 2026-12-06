@@ -12,7 +12,7 @@ for(const name of ['lib','extensions','package.json'])fs.cpSync(path.join(reposi
 const entry=path.join(pkg,'extensions','delegation.ts'),leaf=path.join(pkg,'lib','reload-leaf.mjs');
 fs.writeFileSync(leaf,'export const version=1;');
 fs.writeFileSync(path.join(pkg,'lib','reload-probe.mjs'),"export {version} from './reload-leaf.mjs';");
-fs.writeFileSync(entry,"import {version} from '../lib/reload-probe.mjs';\n"+fs.readFileSync(entry,'utf8').replace('const agentDir=getAgentDir()',`pi.registerTool({name:'reload_probe',label:'probe',description:'probe',parameters:Type.Object({}),async execute(){return {content:[{type:'text',text:String(version)}],details:{}}}});\n  const agentDir=getAgentDir()`));
+fs.writeFileSync(entry,"import {version} from '../lib/reload-probe.mjs';\n"+fs.readFileSync(entry,'utf8').replace('const agentDir = getAgentDir()',`pi.registerTool({name:'reload_probe',label:'probe',description:'probe',parameters:Type.Object({}),async execute(){return {content:[{type:'text',text:String(version)}],details:{}}}});\n  const agentDir = getAgentDir()`));
 const {createAgentSession,DefaultResourceLoader,ModelRuntime,SettingsManager,SessionManager}=await loadSdk();
 const settingsManager=SettingsManager.inMemory({}),modelRuntime=await ModelRuntime.create({modelsPath:path.join(agentDir,'models.json'),authPath:path.join(agentDir,'auth.json'),allowModelNetwork:false});
 const loader=new DefaultResourceLoader({cwd,agentDir,settingsManager,noExtensions:true,additionalExtensionPaths:[pkg],noSkills:true,noContextFiles:true,noThemes:true,noPromptTemplates:true});
@@ -26,10 +26,10 @@ try{
   const bridge=getSettingsController(path.join(agentDir,'pi-delegation'),id);
   const owner=globalThis[Symbol.for('pi-delegation/controllers/v1')].get(id);
   assert.equal(bridge.reloadBlocked(),false);
-  owner.active.set('fixture',{});try{
+  owner.running.set('fixture',{});try{
     assert.equal(bridge.reloadBlocked(),true,'the Web host sees detached work even outside a model turn');
     await assert.rejects(bridge.execute({action:'prepareReload'}),{status:409});
-  }finally{owner.active.delete('fixture');}
+  }finally{owner.running.delete('fixture');}
   assert.equal(bridge.reloadBlocked(),false);
   fs.writeFileSync(leaf,'export const version=;');await assert.rejects(bridge.execute({action:'prepareReload'}));
   assert.equal(await result(),'1','invalid source preflight keeps the installed instance usable');

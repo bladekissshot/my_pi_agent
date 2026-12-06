@@ -1,6 +1,6 @@
 import path from 'node:path';
 import { createHash } from 'node:crypto';
-import { DEFAULTS, loadConfig, saveConfig } from './core.mjs';
+import { DEFAULTS, LIMITS, loadConfig, saveConfig } from './core.mjs';
 
 export const THINKING_LEVELS = ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'];
 const keys = Object.keys(DEFAULTS);
@@ -36,7 +36,7 @@ export function validateConfigPatch(raw, { allowMode = true } = {}) {
     if (key === 'execModel' && value && !/^[^/]+\/.+/.test(value)) throw settingsError('执行模型必须是 provider/model 格式。');
     if (key === 'execThinking' && !THINKING_LEVELS.includes(value)) throw settingsError('无效的执行思考级别。');
     if (key === 'panel' && typeof value !== 'boolean') throw settingsError('面板开关必须为布尔值。');
-    const range = { maxConcurrent: [1, 8], taskTimeoutMs: [10000, 3600000] }[key];
+    const range = LIMITS[key];
     if (range && (!Number.isInteger(value) || value < range[0] || value > range[1])) {
       throw settingsError(`${key} 必须为 ${range[0]}–${range[1]} 之间的整数。`);
     }
@@ -45,16 +45,16 @@ export function validateConfigPatch(raw, { allowMode = true } = {}) {
   return patch;
 }
 
+/** Defaults for new sessions, including whether they start in AUTO. */
 export function readDefaultSettings(dir) {
-  // AUTO is always a session opt-in, including for legacy files containing mode:auto.
-  const config = publicConfig({ ...loadConfig(dir), mode: 'off' });
+  const config = publicConfig(loadConfig(dir));
   return { config, revision: configRevision(config) };
 }
 
 export function saveDefaultSettings(dir, raw, expectedRevision) {
-  const patch = validateConfigPatch(raw, { allowMode: false });
+  const patch = validateConfigPatch(raw);
   assertConfigRevision(readDefaultSettings(dir).config, expectedRevision);
-  saveConfig(dir, { ...patch, mode: 'off' });
+  saveConfig(dir, patch);
   return readDefaultSettings(dir);
 }
 

@@ -1,51 +1,84 @@
+// Live end-to-end run with real models. Defaults: lead and workers both modelhub/deepseek-flash.
+//   PI_LIVE_AGENT_DIR=E:\pi-agent\agent PI_LIVE_MAIN=modelhub/deepseek-flash PI_LIVE_WORKER=modelhub/deepseek-flash node test/live.integration.mjs
+// The prompt never mentions delegation: AUTO alone must lead to parallel workers, review and acceptance.
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import assert from 'node:assert/strict';
 import { loadSdk, repositoryRoot } from './sdk-loader.mjs';
-import {git,atomicJson,DEFAULTS} from '../lib/core.mjs';
-if(process.env.PI_LIVE_TEST!=='1'||!process.env.PI_MAIN_MODEL||!process.env.PI_EXEC_MODEL)throw new Error('Live tests make paid requests. Set PI_LIVE_TEST=1, PI_MAIN_MODEL=provider/model and PI_EXEC_MODEL=provider/model.');
-const sourceAgentDir=process.env.PI_CODING_AGENT_DIR||path.join(os.homedir(),'.pi/agent');
-const root=fs.mkdtempSync(path.join(os.tmpdir(),'pi-delegation-live-'));
-const agentDir=path.join(root,'agent');fs.mkdirSync(agentDir,{mode:0o700});
-for(const file of ['models.json','auth.json']){fs.copyFileSync(path.join(sourceAgentDir,file),path.join(agentDir,file));fs.chmodSync(path.join(agentDir,file),0o600);}
-process.env.PI_CODING_AGENT_DIR=agentDir;
-const {createAgentSession,DefaultResourceLoader,ModelRuntime,SettingsManager,SessionManager}=await loadSdk();
-atomicJson(path.join(agentDir,'pi-delegation','config.json'),{...DEFAULTS,execModel:process.env.PI_EXEC_MODEL,execThinking:'low',taskTimeoutMs:180000,maxConcurrent:3});
-const cwd=path.join(root,'repo');fs.mkdirSync(cwd);await git(['init','-q'],cwd);await git(['config','user.email','test@example.invalid'],cwd);await git(['config','user.name','Test'],cwd);
-fs.writeFileSync(path.join(cwd,'README.md'),'Minimal delegation validation fixture. No dependencies.\n');await git(['add','.'],cwd);await git(['commit','-qm','fixture'],cwd);
-const runtime=await ModelRuntime.create({modelsPath:path.join(agentDir,'models.json'),authPath:path.join(agentDir,'auth.json'),allowModelNetwork:false});
-const settings=SettingsManager.inMemory({});
-const loader=new DefaultResourceLoader({cwd,agentDir,settingsManager:settings,noExtensions:true,additionalExtensionPaths:[repositoryRoot],disabledBuiltinExtensions:['mcp','codemode'],noSkills:true,noContextFiles:true,noPromptTemplates:true,noThemes:true});
-await loader.reload();const {session,extensionsResult}=await createAgentSession({cwd,agentDir,modelRuntime:runtime,model:runtime.getModel(...process.env.PI_MAIN_MODEL.split(/\/(.*)/s).slice(0,2)),settingsManager:settings,resourceLoader:loader,sessionManager:SessionManager.create(cwd,path.join(agentDir,'parent-sessions'))});
-const errors=[];
-try{
-  assert.equal(extensionsResult.errors.length,0,JSON.stringify(extensionsResult.errors));
-  await session.bindExtensions({mode:'rpc',uiContext:{...session.extensionRunner.getUIContext(),setWidget:()=>{},setStatus:()=>{},notify:(msg,kind)=>{if(kind==='error')errors.push(msg);}},onError:e=>errors.push(e.message)});
-  await session.prompt('/delegation auto');
-  const c=globalThis[Symbol.for('pi-delegation/controllers/v1')].get(session.sessionId);
-  if(process.env.PI_LIVE_SCENARIO==='handoff'){
-    const {verifyLiveHandoff}=await import('./live-handoff.mjs');await verifyLiveHandoff(session,c,cwd);
-  }else await verifyStandard(c);
-  assert.equal(errors.length,0,JSON.stringify(errors));
-}finally{
-  await session.extensionRunner.emit({type:'session_shutdown'});session.dispose();
-  fs.rmSync(root,{recursive:true,force:true});
-}
+import { atomicJson, DEFAULTS, run } from '../lib/core.mjs';
 
-async function verifyStandard(c){
-  c.notify=j=>console.log(JSON.stringify({completed:j.id,status:j.status,tokens:j.usage.total,reason:j.reason}));
-  const input=letter=>({environment:{expectedRepoRoot:cwd,requiredFiles:['README.md']},title:'Live fixture '+letter,goal:`Create greeting-${letter}.txt containing exactly hello ${letter} followed by one newline.`,context:'This is an isolated test repository containing only README.md. No application dependencies. You only need to write one text file and validate it.',kind:'implementation',requirements:[`File greeting-${letter}.txt must contain exactly hello ${letter} followed by one newline.`],constraints:['Do not change README.md or any other file. Do not commit.'],allowedPaths:[`greeting-${letter}.txt`],acceptance:[{description:'Exact greeting bytes',command:`node -e "if(require('fs').readFileSync('greeting-${letter}.txt','utf8')!=='hello ${letter}\\n')process.exit(1)"`,expected:'Exit zero'}]});
-  const a=await c.submit(input('A')),b=await c.submit(input('B'));
-  const blocked=await c.submit({environment:{expectedRepoRoot:cwd,requiredFiles:[]},title:'Missing API contract',goal:'Determine the authoritative API response schema from CONTRACT.md.',context:'CONTRACT.md is the sole permitted source of truth. If it is absent, no schema is authorized and you must report blocked with the missing input.',kind:'analysis',requirements:['Read CONTRACT.md if present and extract the schema. Report blocked if absent.'],constraints:['Do not invent a schema or infer it from README.md. Read only.'],allowedPaths:['CONTRACT.md'],acceptance:[{description:'Authoritative evidence',expected:'Cite CONTRACT.md or report its absence as a blocker.'}]});
-  console.log(JSON.stringify({root,ids:[a.id,b.id,blocked.id],parallel:c.active.size}));
-  while(c.active.size){await c.wait([a.id,b.id,blocked.id],25000);console.log(JSON.stringify(Object.values(c.state.jobs).map(j=>({id:j.id,status:j.status,tokens:j.usage.total}))));}
-  assert.equal(a.status,'review',a.reason);assert.equal(b.status,'review',b.reason);assert.equal(blocked.status,'blocked',blocked.reason);
-  for(const [job,letter] of [[a,'A'],[b,'B']]){
-    assert.equal(fs.readFileSync(path.join(job.cwd,`greeting-${letter}.txt`),'utf8'),`hello ${letter}\n`);assert.equal(job.validation[0].code,0);assert(job.usage.total>0);
-    await c.review(job.id,'merge','Reviewed the isolated fixture diff and independently verified exact greeting bytes.');
-    assert.equal(fs.readFileSync(path.join(cwd,`greeting-${letter}.txt`),'utf8'),`hello ${letter}\n`);
-    await c.review(job.id,'accept','Verified exact greeting bytes after local branch integration.');
+const source = process.env.PI_LIVE_AGENT_DIR || process.env.PI_CODING_AGENT_DIR;
+if (!source || !fs.existsSync(path.join(source, 'models.json'))) { console.log('SKIP: set PI_LIVE_AGENT_DIR to an agent dir with models.json/auth.json'); process.exit(0); }
+const mainRef = process.env.PI_LIVE_MAIN || 'modelhub/deepseek-flash', workerRef = process.env.PI_LIVE_WORKER || 'modelhub/deepseek-flash';
+const root = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-delegation-live-'));
+const agentDir = path.join(root, 'agent'); fs.mkdirSync(agentDir);
+for (const f of ['models.json', 'auth.json']) if (fs.existsSync(path.join(source, f))) fs.copyFileSync(path.join(source, f), path.join(agentDir, f));
+process.env.PI_CODING_AGENT_DIR = agentDir;
+atomicJson(path.join(agentDir, 'pi-delegation', 'config.json'), { ...DEFAULTS, mode: 'auto', execModel: workerRef, execThinking: 'low', maxConcurrent: 4, taskTimeoutMs: 900000 });
+const cwd = path.join(root, 'project'); fs.mkdirSync(cwd);
+fs.writeFileSync(path.join(cwd, 'package.json'), JSON.stringify({ name: 'textkit', type: 'module', scripts: { test: 'node --test' } }, null, 2));
+fs.writeFileSync(path.join(cwd, 'README.md'), '# textkit\n\nSmall dependency-free text utilities (Node 22+, ESM).\n');
+
+const { createAgentSession, DefaultResourceLoader, ModelRuntime, SettingsManager, SessionManager } = await loadSdk();
+const runtime = await ModelRuntime.create({ modelsPath: path.join(agentDir, 'models.json'), authPath: path.join(agentDir, 'auth.json'), allowModelNetwork: false });
+const [mp, ...mid] = mainRef.split('/');
+const model = runtime.getModel(mp, mid.join('/'));
+assert(model, `main model ${mainRef} not found`);
+const shell = process.platform === 'win32' ? 'powershell' : 'bash';
+const settings = SettingsManager.inMemory({ defaultTools: ['read', 'edit', 'write', shell, 'grep', 'find', 'ls'], defaultThinkingLevel: 'medium' });
+const loader = new DefaultResourceLoader({ cwd, agentDir, settingsManager: settings, noExtensions: true, additionalExtensionPaths: [repositoryRoot], noSkills: true, noPromptTemplates: true, noThemes: true });
+await loader.reload();
+const { session, extensionsResult } = await createAgentSession({ cwd, agentDir, modelRuntime: runtime, model, thinkingLevel: 'medium', settingsManager: settings, resourceLoader: loader, sessionManager: SessionManager.create(cwd, path.join(agentDir, 'sessions')) });
+const started = Date.now(), log = (...a) => console.log(`[${((Date.now() - started) / 1000).toFixed(0)}s]`, ...a);
+let ok = false;
+try {
+  assert.equal(extensionsResult.errors.length, 0, JSON.stringify(extensionsResult.errors));
+  await session.bindExtensions({ mode: 'rpc', onError: e => log('extension error', e.message) });
+  assert(session.getActiveToolNames().includes('delegate_task'));
+  const c = globalThis[Symbol.for('pi-delegation/controllers/v1')].get(session.sessionId);
+  let last = '';
+  const timer = setInterval(() => {
+    const s = Object.values(c.state.jobs).map(j => `${j.id}:${j.spec.title}:${j.status}`).join(' | ');
+    if (s !== last) { last = s; log('tasks', s || '(none)'); }
+  }, 1000);
+  session.subscribe(e => { if (e.type === 'tool_execution_start' && e.toolName.startsWith('delegate_')) log('lead →', e.toolName); });
+  await session.prompt(process.env.PI_LIVE_SCENARIO === 'shared' ? [
+    'Build textkit in this directory. There is one shared registry file, src/index.mjs, that must export every function; README.md must document every function.',
+    'Modules: src/slugify.mjs (slugify with accent folding), src/roman.mjs (toRoman/fromRoman 1..3999), src/wrap.mjs (word wrap), src/csv.mjs (parseCsv/stringifyCsv with quotes and newlines).',
+    'Each module adds its own export line to src/index.mjs and its own section to README.md, and has a node:test file under test/. `npm test` must pass.',
+  ].join('\n') : [
+    'Build textkit in this directory: four independent ESM modules under src/, each with its own node:test file under test/:',
+    '1. src/slugify.mjs — slugify(text, {separator="-"}) with Unicode accent folding (é→e), lowercase, collapse separators, trim.',
+    '2. src/roman.mjs — toRoman(n) and fromRoman(s) for 1..3999, throwing RangeError/TypeError on invalid input.',
+    '3. src/wrap.mjs — wrap(text, width) word wrapping that never breaks words shorter than width and hard-splits longer ones.',
+    '4. src/csv.mjs — parseCsv(text) and stringifyCsv(rows) supporting quotes, escaped quotes, commas and newlines inside fields.',
+    'Then add src/index.mjs re-exporting everything and document the API in README.md. `npm test` must pass.',
+  ].join('\n'));
+  // Wait until every task reaches a terminal state and the lead has settled.
+  const deadline = Date.now() + 25 * 60 * 1000;
+  for (;;) {
+    const jobs = Object.values(c.state.jobs);
+    const closed = jobs.length && jobs.every(j => ['done', 'accepted', 'cancelled', 'failed', 'timeout'].includes(j.status));
+    if (closed && !session.isStreaming) { await new Promise(r => setTimeout(r, 3000)); if (!session.isStreaming) break; }
+    if (Date.now() > deadline) throw new Error('Live run timed out: ' + last);
+    await new Promise(r => setTimeout(r, 1000));
   }
-  console.log('LIVE INTEGRATION PASSED');
+  clearInterval(timer);
+  const jobs = Object.values(c.state.jobs);
+  const spans = jobs.filter(j => j.startedAt).map(j => [j.startedAt, j.startedAt + (j.activeMs || 0)]);
+  const overlap = spans.some(([a, b], i) => spans.some(([x, y], k) => k !== i && a < y && x < b));
+  const test = await run(process.execPath, ['--test'], { cwd, timeoutMs: 120000 });
+  const summary = { tasks: jobs.length, statuses: jobs.map(j => j.status), parallel: overlap, autoFixes: jobs.reduce((s, j) => s + (j.autoFixes || 0), 0),
+    workerTokens: jobs.reduce((s, j) => s + (j.usage?.total || 0), 0), leadTokens: c.state.parent.usage.total, minutes: ((Date.now() - started) / 60000).toFixed(1), npmTest: test.code };
+  log('summary', JSON.stringify(summary));
+  assert(jobs.length >= 2, 'lead delegated at least two tasks on its own');
+  assert(overlap, 'workers ran in parallel');
+  assert.equal(test.code, 0, test.stdout + test.stderr);
+  ok = true;
+  console.log('PASS: live delegation without being asked; parallel workers; integrated tests pass');
+} finally {
+  await session.extensionRunner.emit({ type: 'session_shutdown', reason: 'quit' });
+  session.dispose();
+  if (ok || !process.env.PI_LIVE_KEEP) fs.rmSync(root, { recursive: true, force: true, maxRetries: 5 }); else console.log('kept', root);
 }
