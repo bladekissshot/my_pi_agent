@@ -32,6 +32,7 @@ import { getSystemMessageText } from "../utils/text.ts";
 import { collapseSystemMessages, getCurrentTools, getInitialSystemMessage } from "../utils/transcript.ts";
 import type { GoogleApiThinkingLevel } from "./google-shared.ts";
 import {
+	baseUrlIncludesApiVersion,
 	convertMessages,
 	convertTools,
 	formatGooglePromptBlockError,
@@ -47,6 +48,7 @@ import {
 	toGoogleSdkThinkingLevel,
 	toGoogleThinkingLevel,
 	usesGoogleThinkingLevel,
+	wrapGoogleFetchWithResponseObserver,
 } from "./google-shared.ts";
 import { buildBaseOptions } from "./simple-options.ts";
 
@@ -95,10 +97,26 @@ export const stream: StreamFunction<"google-vertex", GoogleVertexOptions> = (
 		};
 
 		try {
+			let reportedSuccessResponse = false;
+			const observedFetch = wrapGoogleFetchWithResponseObserver(
+				options?.fetch ?? globalThis.fetch,
+				model,
+				options?.onResponse,
+				() => {
+					reportedSuccessResponse = true;
+				},
+			);
 			const apiKey = resolveApiKey(options);
 			// Create the client using either a Vertex API key, if provided, or ADC with project and location
 			const client = apiKey
-				? createClientWithApiKey(model, apiKey, options?.headers, options?.identity, options?.fetch)
+				? createClientWithApiKey(
+						model,
+						apiKey,
+						options?.headers,
+						options?.identity,
+						observedFetch,
+						options?.timeoutMs,
+					)
 				: createClient(
 						model,
 						resolveProject(options),
@@ -106,7 +124,8 @@ export const stream: StreamFunction<"google-vertex", GoogleVertexOptions> = (
 						options?.headers,
 						options?.env,
 						options?.identity,
-						options?.fetch,
+						observedFetch,
+						options?.timeoutMs,
 					);
 			let params = buildParams(model, normalizedContext, options);
 			const nextParams = await options?.onPayload?.(params, model);
@@ -126,6 +145,10 @@ export const stream: StreamFunction<"google-vertex", GoogleVertexOptions> = (
 			const blocks = output.content;
 			const blockIndex = () => blocks.length - 1;
 			for await (const chunk of googleStream) {
+				if (!reportedSuccessResponse && options?.onResponse && chunk.sdkHttpResponse) {
+					reportedSuccessResponse = true;
+					await options.onResponse({ status: 200, headers: chunk.sdkHttpResponse.headers ?? {} }, model);
+				}
 				await options?.onProviderStreamEvent?.(chunk, model);
 				receivedChunkCount++;
 				if (chunk.promptFeedback?.blockReason) {
@@ -137,7 +160,13 @@ export const stream: StreamFunction<"google-vertex", GoogleVertexOptions> = (
 				const candidate = chunk.candidates?.[0];
 				if (candidate?.content?.parts) {
 					for (const part of candidate.content.parts) {
-						if (part.text !== undefined) {
+						const hasSignatureOnlyPart =
+							part.text === undefined &&
+							!part.functionCall &&
+							typeof part.thoughtSignature === "string" &&
+							part.thoughtSignature.length > 0;
+						if (part.text !== undefined || hasSignatureOnlyPart) {
+							const partText = part.text ?? "";
 							const isThinking = isThinkingPart(part);
 							if (
 								!currentBlock ||
@@ -172,29 +201,33 @@ export const stream: StreamFunction<"google-vertex", GoogleVertexOptions> = (
 								}
 							}
 							if (currentBlock.type === "thinking") {
-								currentBlock.thinking += part.text;
+								currentBlock.thinking += partText;
 								currentBlock.thinkingSignature = retainThoughtSignature(
 									currentBlock.thinkingSignature,
 									part.thoughtSignature,
 								);
-								stream.push({
-									type: "thinking_delta",
-									contentIndex: blockIndex(),
-									delta: part.text,
-									partial: output,
-								});
+								if (part.text !== undefined) {
+									stream.push({
+										type: "thinking_delta",
+										contentIndex: blockIndex(),
+										delta: partText,
+										partial: output,
+									});
+								}
 							} else {
-								currentBlock.text += part.text;
+								currentBlock.text += partText;
 								currentBlock.textSignature = retainThoughtSignature(
 									currentBlock.textSignature,
 									part.thoughtSignature,
 								);
-								stream.push({
-									type: "text_delta",
-									contentIndex: blockIndex(),
-									delta: part.text,
-									partial: output,
-								});
+								if (part.text !== undefined) {
+									stream.push({
+										type: "text_delta",
+										contentIndex: blockIndex(),
+										delta: partText,
+										partial: output,
+									});
+								}
 							}
 						}
 
@@ -256,8 +289,10 @@ export const stream: StreamFunction<"google-vertex", GoogleVertexOptions> = (
 
 				if (chunk.usageMetadata) {
 					output.usage = {
-						input:
+						input: Math.max(
+							0,
 							(chunk.usageMetadata.promptTokenCount || 0) - (chunk.usageMetadata.cachedContentTokenCount || 0),
+						),
 						output:
 							(chunk.usageMetadata.candidatesTokenCount || 0) + (chunk.usageMetadata.thoughtsTokenCount || 0),
 						cacheRead: chunk.usageMetadata.cachedContentTokenCount || 0,
@@ -377,6 +412,7 @@ function createClient(
 	env?: ProviderEnv,
 	identity?: ClientIdentity,
 	fetch?: FetchFunction,
+	timeoutMs?: number,
 ): GoogleGenAI {
 	const googleAuthOptions = buildGoogleAuthOptions(env);
 	return new GoogleGenAI({
@@ -385,7 +421,7 @@ function createClient(
 		location,
 		apiVersion: API_VERSION,
 		...(googleAuthOptions ? { googleAuthOptions } : {}),
-		httpOptions: buildHttpOptions(model, optionsHeaders, identity, fetch),
+		httpOptions: buildHttpOptions(model, optionsHeaders, identity, fetch, timeoutMs),
 	});
 }
 
@@ -395,12 +431,13 @@ function createClientWithApiKey(
 	optionsHeaders?: ProviderHeaders,
 	identity?: ClientIdentity,
 	fetch?: FetchFunction,
+	timeoutMs?: number,
 ): GoogleGenAI {
 	return new GoogleGenAI({
 		vertexai: true,
 		apiKey,
 		apiVersion: API_VERSION,
-		httpOptions: buildHttpOptions(model, optionsHeaders, identity, fetch),
+		httpOptions: buildHttpOptions(model, optionsHeaders, identity, fetch, timeoutMs),
 	});
 }
 
@@ -409,10 +446,14 @@ function buildHttpOptions(
 	optionsHeaders?: ProviderHeaders,
 	identity?: ClientIdentity,
 	fetch?: FetchFunction,
+	timeoutMs?: number,
 ): HttpOptions {
 	// Always pass fetch: without one, @google/genai adds a per-request dispatcher that disables
 	// undici's header and body timeouts, bypassing the idle timeouts of the global dispatcher.
 	const httpOptions: HttpOptions = { fetch: fetch ?? globalThis.fetch };
+	if (timeoutMs !== undefined) {
+		httpOptions.timeout = timeoutMs;
+	}
 	const baseUrl = resolveCustomBaseUrl(model.baseUrl);
 	if (baseUrl) {
 		httpOptions.baseUrl = baseUrl;
@@ -436,15 +477,6 @@ function resolveCustomBaseUrl(baseUrl: string): string | undefined {
 		return undefined;
 	}
 	return trimmed;
-}
-
-function baseUrlIncludesApiVersion(baseUrl: string): boolean {
-	try {
-		const url = new URL(baseUrl);
-		return url.pathname.split("/").some((part) => /^v\d+(?:beta\d*)?$/.test(part));
-	} catch {
-		return /(?:^|\/)v\d+(?:beta\d*)?(?:\/|$)/.test(baseUrl);
-	}
 }
 
 function buildGoogleAuthOptions(env?: ProviderEnv): { keyFilename: string } | undefined {

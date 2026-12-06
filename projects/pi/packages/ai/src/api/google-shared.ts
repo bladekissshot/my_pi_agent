@@ -14,6 +14,7 @@ import {
 import { clampThinkingLevel } from "../models.ts";
 import type {
 	Api,
+	FetchFunction,
 	ImageContent,
 	Model,
 	StopReason,
@@ -24,6 +25,7 @@ import type {
 	Tool,
 	TranscriptContext,
 } from "../types.ts";
+import { headersToRecord } from "../utils/headers.ts";
 import { retryProviderRequest } from "../utils/provider-retry.ts";
 import { sanitizeSurrogates } from "../utils/sanitize-unicode.ts";
 import { collapseSystemMessages, withoutInitialSystemMessage } from "../utils/transcript.ts";
@@ -600,11 +602,35 @@ export function mapStopReason(reason: FinishReason): StopReason {
 		case FinishReason.PUP_LIMITED_DISABLED:
 		case FinishReason.MODEL_ARMOR:
 			return "error";
-		default: {
-			const _exhaustive: never = reason;
-			throw new Error(`Unhandled stop reason: ${_exhaustive}`);
-		}
+		default:
+			return "error";
 	}
+}
+
+export function baseUrlIncludesApiVersion(baseUrl: string): boolean {
+	try {
+		const url = new URL(baseUrl);
+		return url.pathname.split("/").some((part) => /^v\d+(?:beta\d*)?$/.test(part));
+	} catch {
+		return /(?:^|\/)v\d+(?:beta\d*)?(?:\/|$)/.test(baseUrl);
+	}
+}
+
+export function wrapGoogleFetchWithResponseObserver<T extends GoogleApiType>(
+	fetchImpl: FetchFunction,
+	model: Model<T>,
+	onResponse: StreamOptions["onResponse"],
+	onSuccessReported: () => void,
+): FetchFunction {
+	if (!onResponse) return fetchImpl;
+	return async (input, init) => {
+		const response = await fetchImpl(input, init);
+		if (response.ok) {
+			onSuccessReported();
+			await onResponse({ status: response.status, headers: headersToRecord(response.headers) }, model);
+		}
+		return response;
+	};
 }
 
 /**

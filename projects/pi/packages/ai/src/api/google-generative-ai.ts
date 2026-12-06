@@ -29,6 +29,7 @@ import { getSystemMessageText } from "../utils/text.ts";
 import { collapseSystemMessages, getCurrentTools, getInitialSystemMessage } from "../utils/transcript.ts";
 import type { GoogleApiThinkingLevel } from "./google-shared.ts";
 import {
+	baseUrlIncludesApiVersion,
 	convertMessages,
 	convertTools,
 	formatGooglePromptBlockError,
@@ -44,6 +45,7 @@ import {
 	toGoogleSdkThinkingLevel,
 	toGoogleThinkingLevel,
 	usesGoogleThinkingLevel,
+	wrapGoogleFetchWithResponseObserver,
 } from "./google-shared.ts";
 import { buildBaseOptions } from "./simple-options.ts";
 
@@ -91,7 +93,23 @@ export const stream: StreamFunction<"google-generative-ai", GoogleOptions> = (
 			if (!apiKey) {
 				throw new Error(`No API key for provider: ${model.provider}`);
 			}
-			const client = createClient(model, apiKey, options?.headers, options?.identity, options?.fetch);
+			let reportedSuccessResponse = false;
+			const observedFetch = wrapGoogleFetchWithResponseObserver(
+				options?.fetch ?? globalThis.fetch,
+				model,
+				options?.onResponse,
+				() => {
+					reportedSuccessResponse = true;
+				},
+			);
+			const client = createClient(
+				model,
+				apiKey,
+				options?.headers,
+				options?.identity,
+				observedFetch,
+				options?.timeoutMs,
+			);
 			let params = buildParams(model, normalizedContext, options);
 			const nextParams = await options?.onPayload?.(params, model);
 			if (nextParams !== undefined) {
@@ -110,6 +128,10 @@ export const stream: StreamFunction<"google-generative-ai", GoogleOptions> = (
 			const blocks = output.content;
 			const blockIndex = () => blocks.length - 1;
 			for await (const chunk of googleStream) {
+				if (!reportedSuccessResponse && options?.onResponse && chunk.sdkHttpResponse) {
+					reportedSuccessResponse = true;
+					await options.onResponse({ status: 200, headers: chunk.sdkHttpResponse.headers ?? {} }, model);
+				}
 				await options?.onProviderStreamEvent?.(chunk, model);
 				receivedChunkCount++;
 				if (chunk.promptFeedback?.blockReason) {
@@ -121,7 +143,13 @@ export const stream: StreamFunction<"google-generative-ai", GoogleOptions> = (
 				const candidate = chunk.candidates?.[0];
 				if (candidate?.content?.parts) {
 					for (const part of candidate.content.parts) {
-						if (part.text !== undefined) {
+						const hasSignatureOnlyPart =
+							part.text === undefined &&
+							!part.functionCall &&
+							typeof part.thoughtSignature === "string" &&
+							part.thoughtSignature.length > 0;
+						if (part.text !== undefined || hasSignatureOnlyPart) {
+							const partText = part.text ?? "";
 							const isThinking = isThinkingPart(part);
 							if (
 								!currentBlock ||
@@ -156,29 +184,33 @@ export const stream: StreamFunction<"google-generative-ai", GoogleOptions> = (
 								}
 							}
 							if (currentBlock.type === "thinking") {
-								currentBlock.thinking += part.text;
+								currentBlock.thinking += partText;
 								currentBlock.thinkingSignature = retainThoughtSignature(
 									currentBlock.thinkingSignature,
 									part.thoughtSignature,
 								);
-								stream.push({
-									type: "thinking_delta",
-									contentIndex: blockIndex(),
-									delta: part.text,
-									partial: output,
-								});
+								if (part.text !== undefined) {
+									stream.push({
+										type: "thinking_delta",
+										contentIndex: blockIndex(),
+										delta: partText,
+										partial: output,
+									});
+								}
 							} else {
-								currentBlock.text += part.text;
+								currentBlock.text += partText;
 								currentBlock.textSignature = retainThoughtSignature(
 									currentBlock.textSignature,
 									part.thoughtSignature,
 								);
-								stream.push({
-									type: "text_delta",
-									contentIndex: blockIndex(),
-									delta: part.text,
-									partial: output,
-								});
+								if (part.text !== undefined) {
+									stream.push({
+										type: "text_delta",
+										contentIndex: blockIndex(),
+										delta: partText,
+										partial: output,
+									});
+								}
 							}
 						}
 
@@ -241,8 +273,10 @@ export const stream: StreamFunction<"google-generative-ai", GoogleOptions> = (
 
 				if (chunk.usageMetadata) {
 					output.usage = {
-						input:
+						input: Math.max(
+							0,
 							(chunk.usageMetadata.promptTokenCount || 0) - (chunk.usageMetadata.cachedContentTokenCount || 0),
+						),
 						output:
 							(chunk.usageMetadata.candidatesTokenCount || 0) + (chunk.usageMetadata.thoughtsTokenCount || 0),
 						cacheRead: chunk.usageMetadata.cachedContentTokenCount || 0,
@@ -359,13 +393,17 @@ function createClient(
 	optionsHeaders?: ProviderHeaders,
 	identity?: ClientIdentity,
 	fetch?: FetchFunction,
+	timeoutMs?: number,
 ): GoogleGenAI {
 	// Always pass fetch: without one, @google/genai adds a per-request dispatcher that disables
 	// undici's header and body timeouts, bypassing the idle timeouts of the global dispatcher.
 	const httpOptions: HttpOptions = { fetch: fetch ?? globalThis.fetch };
+	if (timeoutMs !== undefined) {
+		httpOptions.timeout = timeoutMs;
+	}
 	if (model.baseUrl) {
 		httpOptions.baseUrl = model.baseUrl;
-		httpOptions.apiVersion = ""; // baseUrl already includes version path, don't append
+		httpOptions.apiVersion = baseUrlIncludesApiVersion(model.baseUrl) ? "" : "v1beta";
 	}
 	const headers = providerHeadersToRecord(getIdentityHeaders(model, identity), model.headers, optionsHeaders);
 	if (headers) {
