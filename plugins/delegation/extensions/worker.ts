@@ -179,12 +179,16 @@ export async function createWorker(task: any, options: any) {
   return {
     isStreaming: () => session.isStreaming,
     async run(message: string | undefined, {timeoutMs}: {timeoutMs?: number} = {}) {
+      // Refuse silent SDK fallback (e.g. an unsupported thinking level).
+      if (session.model?.provider !== model.provider || session.model?.id !== model.id || session.thinkingLevel !== task.thinking) {
+        throw new Error(`Cannot run with configured model ${task.model} and thinking level ${task.thinking}. Check Delegation settings.`);
+      }
       report = undefined; lastText = ''; lastError = ''; timedOut = false;
       const text = first ? [`Start task ${task.name || task.id} (${task.id}). Your full brief is in the system prompt.`, message].filter(Boolean).join('\n\n') : message || 'Continue your task.';
       first = false;
       const timer = timeoutMs ? setTimeout(() => { timedOut = true; void session.abort(); }, timeoutMs) : undefined;
       (timer as any)?.unref?.();
-      try { await session.prompt(text); }
+      try { await session.prompt(text, { expandPromptTemplates: false }); }
       catch (e: any) { if (!report && !lastText) lastError = e?.message || String(e); }
       finally { clearTimeout(timer); }
       update();

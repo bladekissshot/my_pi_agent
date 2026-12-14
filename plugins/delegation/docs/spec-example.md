@@ -1,6 +1,6 @@
 # 任务示例
 
-AUTO 下主模型自由决定是否委派、拆多细以及写多详细。`delegate_task` **只有 `prompt` 必填**（一句话即可），其余全部可选。
+AUTO 下主模型自由决定是否委派、拆多细以及写多详细。`delegate_task` **只有 `prompt` 必填**（一句话即可），其余参数可选。执行模型和思考级别由用户在 Delegation 设置中统一指定，不是任务参数。
 
 ## 最简用法（一段话直接派出）
 
@@ -28,8 +28,7 @@ AUTO 下主模型自由决定是否委派、拆多细以及写多详细。`deleg
       "name": "roman-module",
       "prompt": "在 src/roman.mjs 实现 toRoman(n)/fromRoman(s)，范围 1..3999，非法输入抛 RangeError/TypeError，并补测试。",
       "checks": ["node --test test/roman.test.mjs"],
-      "paths": ["src/roman.mjs", "test/roman.test.mjs"],
-      "model": "modelhub/deepseek-flash"
+      "paths": ["src/roman.mjs", "test/roman.test.mjs"]
     },
     {
       "name": "readme-docs",

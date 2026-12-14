@@ -26,7 +26,7 @@ const mainScript = [
   { tool: 'delegate_task', input: { tasks: [
     { name: 'alpha', prompt: 'Set alpha=1 in shared.txt', checks: [check], paths: ['shared.txt'] },
     { name: 'beta', prompt: 'Set beta=1 in shared.txt', paths: ['shared.txt'] },
-    { name: 'audit', prompt: 'Inspect shared.txt and report its initial lines', readonly: true },
+    { name: 'audit', prompt: 'Inspect shared.txt and report its initial lines', readonly: true, model: 'fixture/other', thinking: 'high' },
   ] } },
 ];
 const workerScripts = {
@@ -52,11 +52,12 @@ const server = http.createServer(async (req, res) => {
   const body = JSON.parse(raw), system = JSON.stringify(body.system), messages = JSON.stringify(body.messages);
   let step;
   if (body.model === 'main') {
-    seen.main.push({ system, tools: (body.tools || []).map(t => t.name) });
+    const schema = body.tools.find(t => t.name === 'delegate_task')?.input_schema;
+    seen.main.push({ system, tools: (body.tools || []).map(t => t.name), schema });
     step = mainScript.shift();
   } else {
     const name = Object.keys(workerScripts).find(t => system.includes(`sub-agent ${t} (`));
-    (seen.workers[name] ??= []).push({ system, messages, tools: (body.tools || []).map(t => t.name), affinity: req.headers['x-session-affinity'] });
+    (seen.workers[name] ??= []).push({ system, messages, model: body.model, thinking: body.thinking, tools: (body.tools || []).map(t => t.name), affinity: req.headers['x-session-affinity'] });
     if (name === 'alpha' && messages.includes('since you last read it')) staleWrite.push(true);
     step = workerScripts[name].shift();
     await step?.before?.();
@@ -78,7 +79,7 @@ const server = http.createServer(async (req, res) => {
   send('message_stop', {}); res.end();
 });
 await new Promise(r => server.listen(0, '127.0.0.1', r));
-atomicJson(path.join(agentDir, 'models.json'), { providers: { fixture: { baseUrl: `http://127.0.0.1:${server.address().port}`, api: 'anthropic-messages', apiKey: 'local-test-only', models: ['worker', 'main'].map(id => ({ id, name: id, reasoning: false, input: ['text', 'image'], contextWindow: 64000, maxTokens: 2000 })) } } });
+atomicJson(path.join(agentDir, 'models.json'), { providers: { fixture: { baseUrl: `http://127.0.0.1:${server.address().port}`, api: 'anthropic-messages', apiKey: 'local-test-only', models: ['worker', 'main', 'other'].map(id => ({ id, name: id, reasoning: id === 'other', input: ['text', 'image'], contextWindow: 64000, maxTokens: 2000 })) } } });
 atomicJson(path.join(agentDir, 'auth.json'), {});
 atomicJson(path.join(agentDir, 'pi-delegation', 'config.json'), { ...DEFAULTS, mode: 'auto', execModel: 'fixture/worker', execThinking: 'off' });
 
@@ -100,6 +101,9 @@ try {
   assert.match(seen.main[0].system, /Delegation \(AUTO\)/);
   assert.match(seen.main[0].system, /Coordinator state:/);
   assert(seen.main[0].tools.includes('delegate_task'));
+  const fields = seen.main[0].schema.properties.tasks.items.properties;
+  assert(!('model' in fields) && !('thinking' in fields));
+  assert.doesNotMatch(seen.main[0].system, /available models:|fixture\/other/);
   const ids = Object.keys(coordinator.state.jobs);
   assert.equal(ids.length, 3, 'one call dispatched all three tasks');
   await until(() => ids.every(id => coordinator.state.jobs[id].status === 'done'));
@@ -112,6 +116,8 @@ try {
   assert.deepEqual(alpha.changedFiles, ['shared.txt']);
 
   // Verify readonly task had no edit/write tools.
+  assert.equal(seen.workers.audit[0].model, 'worker');
+  assert.equal(coordinator.resolveJob('audit').thinking, 'off');
   const auditTools = seen.workers.audit[0].tools;
   assert(!auditTools.includes('edit') && !auditTools.includes('write'), 'readonly sub-agent has no edit/write');
   for (const name of ['alpha', 'beta']) {
@@ -138,8 +144,23 @@ try {
   const secondSystem = seen.main.at(-1).system;
   assert.match(secondSystem, /Tasks \(3, index: sub_agent\/INDEX\.md\): done=3/);
 
+  // Resume in the same session, but with the user's new execution settings.
+  coordinator.configure({ execModel: 'fixture/other', execThinking: 'high' });
+  await coordinator.steer('audit', 'Summarize again.');
+  await until(() => coordinator.resolveJob('audit').status === 'done');
+  const resumed = seen.workers.audit.at(-1);
+  assert.equal(resumed.affinity, seen.workers.audit[0].affinity);
+  assert.equal(resumed.model, 'other');
+  assert.equal(resumed.thinking?.type, 'enabled');
+  // The SDK clamps unsupported thinking levels; never silently send such a request.
+  const requestCount = seen.workers.audit.length;
+  coordinator.configure({ execThinking: 'max' });
+  await coordinator.steer('audit', 'Try again.');
+  await until(() => coordinator.resolveJob('audit').status === 'failed');
+  assert.match(coordinator.resolveJob('audit').reason, /thinking level max/);
+  assert.equal(seen.workers.audit.length, requestCount);
   assert.deepEqual(errors, []);
-  console.log('PASS: decoupled parallel dispatch, readonly mode, file reports, stale-write guard, zero interruptions, transparent lead visibility');
+  console.log('PASS: locked worker model and thinking on dispatch and resume, decoupled parallel dispatch, readonly mode, file reports, stale-write guard, zero interruptions, transparent lead visibility');
 } finally {
   await session.extensionRunner.emit({ type: 'session_shutdown', reason: 'quit' });
   session.dispose(); server.close();

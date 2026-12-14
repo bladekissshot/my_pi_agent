@@ -23,9 +23,9 @@ const TEXT = {
   zh: {
     title: "Delegation · 多模型并行", loaded: "当前会话已加载", notLoaded: "当前会话未加载（应用时会自动启动，不发送消息）", refresh: "刷新",
     session: "当前会话", defaults: "新会话默认值", loading: "正在读取…",
-    sessionHint: "主模型自由决定是否派发子任务以及派发粒度；子 agent 与主 agent 异步解耦运行，共享工作区、工具与对话上下文，结论自动落盘至 sub_agent/{task_name}/report.md。",
+    sessionHint: "主模型自由决定是否派工和如何拆分，但不能更改执行模型与思考级别；子 agent 与主 agent 异步解耦运行，共享工作区、工具与对话上下文，结论自动落盘至 sub_agent/{task_name}/report.md。",
     defaultsHint: "新会话按这里的设置启动，包括是否默认开启 AUTO。与 Pi CLI 共用。",
-    mode: "委派模式", model: "默认执行模型", noModel: "未选择", missing: "不可用：", concurrent: "并发上限（1–32）", panel: "显示任务树",
+    mode: "委派模式", model: "执行模型", noModel: "未选择", missing: "不可用：", concurrent: "并发上限（1–32）", panel: "显示任务树",
     advanced: "高级", thinking: "执行思考级别", timeout: "单次运行时间预算（分钟）", timeoutHint: "子 agent 单次运行超过预算会停下并写入报告，可发消息让它继续；可选检查命令也用这个上限。",
     apply: "应用到当前会话", save: "保存为新会话默认值", unsaved: "尚未保存", applied: "已应用。", saved: "默认值已保存。",
     offHint: "OFF 会取消未启动的任务，运行中的任务会继续完成。", stop: "停止", stopConfirm: "停止任务「{title}」？已改动的文件会保留。", stopped: "已停止。",
@@ -37,9 +37,9 @@ const TEXT = {
   en: {
     title: "Delegation · parallel models", loaded: "Loaded in this session", notLoaded: "Not loaded yet (applying starts the session without sending a message)", refresh: "Refresh",
     session: "This session", defaults: "New-session defaults", loading: "Loading…",
-    sessionHint: "The main model decides freely when and how to delegate; sub-agents run asynchronously without interrupting the main agent, sharing workspace/tools and saving reports to sub_agent/{task_name}/report.md.",
+    sessionHint: "The lead decides when and how to delegate, but cannot override the execution model or thinking level; sub-agents run asynchronously without interrupting the main agent, sharing workspace/tools and saving reports to sub_agent/{task_name}/report.md.",
     defaultsHint: "New sessions start with these settings, including whether AUTO is on. Shared with Pi CLI.",
-    mode: "Mode", model: "Default execution model", noModel: "None", missing: "Unavailable: ", concurrent: "Max concurrent (1–32)", panel: "Show task tree",
+    mode: "Mode", model: "Execution model", noModel: "None", missing: "Unavailable: ", concurrent: "Max concurrent (1–32)", panel: "Show task tree",
     advanced: "Advanced", thinking: "Execution thinking", timeout: "Time budget per run (minutes)", timeoutHint: "A sub-agent run that exceeds it stops and logs diagnostics to its report; message it to continue. Optional checks use the same limit.",
     apply: "Apply to this session", save: "Save as defaults", unsaved: "Unsaved", applied: "Applied.", saved: "Defaults saved.",
     offHint: "OFF cancels tasks that have not started; running tasks finish.", stop: "Stop", stopConfirm: "Stop task “{title}”? Changed files are kept.", stopped: "Stopped.",

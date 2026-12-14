@@ -113,7 +113,7 @@ export function validateSpec(raw) {
   const acceptance = normalizeChecks(raw.checks, raw.acceptance);
   if (acceptance.length) spec.acceptance = acceptance;
   for (const key of ['paths', 'dependsOn']) { const v = list(raw[key]); if (v.length) spec[key] = v; }
-  for (const key of ['model', 'thinking', 'cwd']) if (str(raw[key])) spec[key] = str(raw[key]);
+  if (str(raw.cwd)) spec.cwd = str(raw.cwd);
   if (JSON.stringify(spec).length > 200000) throw new Error('Task spec too large; reference files instead of pasting them');
   return spec;
 }
@@ -285,6 +285,12 @@ export class Coordinator {
     }
     this.persist(); this.pump();
   }
+  executionSettings() {
+    const { execModel: model, execThinking: thinking } = this.config;
+    if (!model) throw new Error('No execution model configured. Ask the user to set /delegation exec provider/model.');
+    this.checkModel(model);
+    return { model, thinking };
+  }
   /** Create one or more tasks. dependsOn may name existing task IDs/names/titles or earlier tasks in the same batch. */
   submit(rawList) {
     if (this.closed || this.config.mode !== 'auto') throw new Error('Delegation is off. The user can enable it with /delegation auto.');
@@ -292,10 +298,8 @@ export class Coordinator {
     if (!specs.length) throw new Error('Provide at least one task');
     const existingNames = new Set(Object.values(this.state.jobs).filter(j => !j.legacy && j.name).map(j => j.name.toLowerCase()));
     const batch = new Map(), jobs = [];
+    const execution = this.executionSettings();
     for (const spec of specs) {
-      const model = spec.model || this.config.execModel;
-      if (!model) throw new Error('No execution model configured. Choose one with /delegation exec provider/model, or set model on the task.');
-      this.checkModel(model);
       const cwd = spec.cwd ? path.resolve(this.cwd, spec.cwd) : this.cwd;
       if (!fs.existsSync(cwd) || !fs.statSync(cwd).isDirectory()) throw new Error(`Task "${spec.title}": cwd ${cwd} is not a directory`);
       const dependsOn = (spec.dependsOn || []).map(ref => {
@@ -310,7 +314,7 @@ export class Coordinator {
       batch.set(name, id);
       batch.set(spec.title, id);
       if (spec.name) batch.set(spec.name, id);
-      jobs.push({ id, name, reportPath: reportRelativePath(name), model, thinking: spec.thinking || this.config.execThinking, cwd, spec, dependsOn, status: 'queued', usage: blankUsage(), activeMs: 0, createdAt: Date.now(), turns: 0, changedFiles: [] });
+      jobs.push({ id, name, reportPath: reportRelativePath(name), ...execution, cwd, spec, dependsOn, status: 'queued', usage: blankUsage(), activeMs: 0, createdAt: Date.now(), turns: 0, changedFiles: [] });
     }
     for (const j of jobs) { this.state.jobs[j.id] = j; writeTaskReport(this.cwd, j); }
     writeIndex(this.cwd, this.state, this.config);
@@ -364,6 +368,14 @@ export class Coordinator {
     });
   }
   async worker(j) {
+    // A queued or resumed job may carry an old override or a cached SDK session.
+    if (j.model !== this.config.execModel || j.thinking !== this.config.execThinking) {
+      Object.assign(j, this.executionSettings());
+      this.syncReports(j);
+      this.persist();
+      if (this.workers.has(j.id)) await this.release(j.id);
+      if (this.closed || j.status === 'cancelled') throw new Error('Task closed during worker startup');
+    }
     let w = this.workers.get(j.id);
     if (!w) {
       w = await this.runner(j, {

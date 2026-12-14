@@ -22,8 +22,6 @@ const taskSchema = Type.Object({
   checks: Type.Optional(Type.Array(Type.String(), {description: 'Optional shell commands run automatically in cwd after the sub-agent finishes (failures return to the sub-agent to fix)'})),
   context: Type.Optional(Type.String({description: 'Optional extra context. The sub-agent can also read files and the main conversation (team_context) itself.'})),
   paths: Type.Optional(Type.Array(Type.String(), {description: 'Optional expected files/dirs to change (advisory hint to avoid peer overlap)'})),
-  model: Type.Optional(Type.String({description: 'Optional provider/model override for this task'})),
-  thinking: Type.Optional(Type.String({description: 'Optional thinking level override: off|minimal|low|medium|high|xhigh'})),
   cwd: Type.Optional(Type.String({description: 'Optional working directory (absolute or relative to session cwd)'})),
   dependsOn: Type.Optional(Type.Array(Type.String(), {description: 'Optional task IDs or names (including earlier tasks in this call) that must finish before this task starts'})),
 });
@@ -162,7 +160,7 @@ export default function delegation(pi: ExtensionAPI, generation: {revision:strin
     await applySettings(ctx, patch, true);
   }
   async function selectModel(ctx: any) {
-    const selected = await ctx.ui.select('选择执行模型（默认分配给子任务）', models(ctx).map((m: any) => reference(m)));
+    const selected = await ctx.ui.select('选择所有子任务的执行模型', models(ctx).map((m: any) => reference(m)));
     if (selected) await configure(ctx, 'exec', selected);
   }
   const usage = '命令：auto | off | exec [provider/model] | limit 4 | thinking low | timeout 1800 | panel on/off | status | stop <task-id|name>（设置同时作为新会话默认值）';
@@ -276,10 +274,9 @@ export default function delegation(pi: ExtensionAPI, generation: {revision:strin
     const c = coordinator;
     if (c.config.mode !== 'auto') return;
     const snap = c.summary();
-    const availableModels = models(ctx).map(reference).slice(0, 8);
     const statusParts = Object.entries(snap.counts).filter(([, n]) => (n as number) > 0).map(([k, n]) => `${k}=${n}`);
     const stateLines: string[] = [
-      `Coordinator state: slots=${snap.availableSlots}/${c.config.maxConcurrent} idle, default=${c.config.execModel} (thinking=${c.config.execThinking})${availableModels.length > 1 ? `, available models: ${availableModels.join(', ')}` : ''}.`,
+      `Coordinator state: slots=${snap.availableSlots}/${c.config.maxConcurrent} idle. Worker model and thinking level are fixed by the user: ${c.config.execModel} (thinking=${c.config.execThinking}).`,
     ];
     if (snap.total > 0) {
       stateLines.push(`Tasks (${snap.total}, index: ${snap.indexPath}): ${statusParts.join(', ')}.`);
@@ -290,7 +287,7 @@ export default function delegation(pi: ExtensionAPI, generation: {revision:strin
       '## Delegation (AUTO)',
       'Sub-agent delegation is an available tool for two purposes: (1) increasing parallelism, and (2) offloading work outside your main thread so intermediate reads, edits and trial-and-error do not consume or clutter your own context.',
       'Whether to use delegation, how to split work, and how brief or detailed to make each prompt is completely your decision—neither forced nor restricted. AUTO is the user\'s standing authorization; do not ask permission.',
-      '- Low-friction dispatch: `delegate_task` only requires `prompt` (a single sentence is fine). Optional fields (`name`, `readonly`, `checks`, `paths`, `dependsOn`, `model`, `thinking`, `cwd`, `context`) are there whenever you want them.',
+      '- Low-friction dispatch: `delegate_task` only requires `prompt` (a single sentence is fine). Optional fields (`name`, `readonly`, `checks`, `paths`, `dependsOn`, `cwd`, `context`) are there whenever you want them.',
       '- Decoupled execution: `delegate_task` returns immediately and sub-agents never interrupt you. A mechanical coordinator manages queuing, concurrency, automatic dependency handoff (`dependsOn` starts automatically once upstream finishes), timeouts, errors, and optional `checks`.',
       `- File-based reports: every sub-agent outcome—including findings, changed files, check results, error/timeout diagnostics and session log paths—is written to \`sub_agent/{name}/report.md\` with a live overview in \`${INDEX_RELATIVE}\`. You decide whether and when to inspect them (via \`read\`, \`delegate_status\`, or \`delegate_status(wait=true, waitMode="all"|"any")\`).`,
       '- Follow-ups and abnormal tasks: use `delegate_steer` to guide a running sub-agent or continue a finished/failed/timed-out/blocked one in its original session; you may also dispatch a troubleshooting sub-agent to inspect failed tasks\' reports and session logs.',

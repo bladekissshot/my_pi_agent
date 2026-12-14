@@ -55,13 +55,14 @@ test('validateSpec requires only a prompt (or plain string); checks/acceptance/n
     readonly: true,
     checks: ['node --test test/csv.test.mjs'],
     paths: 'src/csv.mjs',
-    model: 'p/m',
+    model: 'p/m', thinking: 'high',
   });
   assert.equal(rich.name, 'csv-parser');
   assert.equal(rich.readonly, true);
   assert.deepEqual(rich.acceptance, [{ criterion: 'node --test test/csv.test.mjs', command: 'node --test test/csv.test.mjs' }]);
   assert.deepEqual(rich.paths, ['src/csv.mjs']);
-  assert.equal(rich.model, 'p/m');
+  assert.equal(rich.model, undefined);
+  assert.equal(rich.thinking, undefined);
 });
 
 test('runs tasks in parallel up to limit, writes sub_agent/{name}/report.md & INDEX.md, and never touches existing .git', async t => {
@@ -234,16 +235,42 @@ test('restart marks unfinished tasks interrupted and they can resume; legacy fil
   await until(() => c2.state.jobs[j.id].status === 'done');
 });
 
-test('per-task model and cwd overrides; unknown models and dependencies are rejected before anything starts', async t => {
+test('task overrides cannot replace configured execution settings or bypass invalid config; cwd still works', async t => {
   const { runner } = scripted({});
   const { c, d } = coordinator(t, runner, {});
   c.checkModel = m => { if (m === 'bad/model') throw new Error('Model bad/model is not available'); };
   const sub = path.join(d, 'pkg'); fs.mkdirSync(sub);
-  assert.throws(() => c.submit([task('ok'), task('bad', { model: 'bad/model' })]), /not available/);
+  c.configure({ execModel: '' });
+  assert.throws(() => c.submit(task('bad', { model: 'strong/model' })), /No execution model configured/);
+  c.configure({ execModel: 'bad/model' });
+  assert.throws(() => c.submit(task('bad', { model: 'strong/model' })), /not available/);
+  c.configure({ execModel: 'cheap/model', execThinking: 'medium' });
   assert.throws(() => c.submit([task('dep', { dependsOn: ['missing'] })]), /unknown dependency/);
   assert.equal(Object.keys(c.state.jobs).length, 0);
   const [j] = c.submit([task('strong', { model: 'strong/model', cwd: 'pkg', thinking: 'high' })]);
-  assert.equal(j.model, 'strong/model'); assert.equal(j.cwd, sub); assert.equal(j.thinking, 'high');
+  assert.equal(j.model, 'cheap/model'); assert.equal(j.cwd, sub); assert.equal(j.thinking, 'medium');
+  await until(() => j.status === 'done');
+});
+
+test('queued and resumed tasks use current user settings, not a cached worker or historical overrides', async t => {
+  const gate = Promise.withResolvers();
+  const { runner, workers } = scripted({ a: [{ gate: gate.promise, report: { status: 'blocked', summary: 'waiting' } }] });
+  const starts = [];
+  const { c } = coordinator(t, job => {
+    starts.push([job.name, job.model, job.thinking]);
+    return runner(job);
+  }, { maxConcurrent: 1 });
+  const [a, b] = c.submit([task('a'), task('b')]);
+  await until(() => workers.get('a')?.streaming);
+  const cached = workers.get('a');
+  c.configure({ execModel: 'new/model', execThinking: 'high' });
+  gate.resolve();
+  await until(() => a.status === 'blocked' && b.status === 'done');
+  Object.assign(a.spec, { model: 'old/override', thinking: 'off' });
+  await c.steer('a', 'continue');
+  await until(() => a.status === 'done');
+  assert.equal(cached.disposed, true);
+  assert.deepEqual(starts, [['a', 'cheap/model', 'low'], ['b', 'new/model', 'high'], ['a', 'new/model', 'high']]);
 });
 
 test('mode off cancels queued work and refuses new tasks', async t => {
