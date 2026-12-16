@@ -130,11 +130,13 @@ See [Themes](themes.md) and [Terminal Setup](terminal-setup.md) for format and p
 | `websocketConnectTimeoutMs` | number \| `"disabled"` | `15000` | WebSocket connection timeout in milliseconds. Set to `0` or `"disabled"` to disable. |
 | `retry.enabled` | boolean | `true` | Enable automatic agent-level retry for transient failures. |
 | `retry.maxRetries` | number | `3` | Maximum agent-level retry attempts. |
-| `retry.baseDelayMs` | number | `2000` | Initial exponential-backoff delay in milliseconds. |
+| `retry.baseDelayMs` | number | `2000` | Fixed fallback delay for rate limits in milliseconds; initial backoff delay for other transient errors. |
 | `retry.maxAgentDelayMs` | number | `60000` | Maximum agent-level retry delay in milliseconds. |
 | `retry.provider.timeoutMs` | number | `httpIdleTimeoutMs` | Provider request timeout in milliseconds. |
 | `retry.provider.maxRetries` | number | `0` | Provider-level retry attempts. |
 | `retry.provider.maxRetryDelayMs` | number | `60000` | Maximum server-requested delay in milliseconds. Set to `0` to disable the limit. |
+
+For transient 429s, Pi uses `retry-after-ms` or `Retry-After` (seconds or HTTP date), then a body hint such as `Please try again in 5.914s`. Without a hint it waits `retry.baseDelayMs` every time (by default 2s, 2s, 2s). `retry.maxAgentDelayMs` caps each wait. `retry.maxRetries` does not count the initial request. Explicit credit, billing and subscription exhaustion still stop immediately.
 
 Keep `retry.provider.maxRetries` at `0` unless provider-level retries are required. Provider retries can delay Pi from handling quota and usage-limit errors itself.
 

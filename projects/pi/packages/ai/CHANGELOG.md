@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- Fixed rate-limit responses with billing help links being treated as exhausted credit. Rate-limit retries use server hints or a fixed interval.
+
 ## [1.7.0] - 2026-11-27
 
 ### Added

@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- Preserved HTTP 429 retry timing on failed assistant turns without retaining raw response headers.
+
 ## [1.7.0] - 2026-11-27
 
 ## [1.6.1] - 2026-11-25

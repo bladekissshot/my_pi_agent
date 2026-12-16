@@ -3930,7 +3930,7 @@ export class AgentSession {
 	}
 
 	/**
-	 * Prepare a retryable error for continuation with exponential backoff.
+	 * Prepare a retryable error for continuation after the policy delay.
 	 * @returns true if the caller should continue the agent, false otherwise
 	 */
 	private async _prepareRetry(message: AssistantMessage): Promise<boolean> {
@@ -3947,7 +3947,7 @@ export class AgentSession {
 			return false;
 		}
 
-		const delayMs = retryDelayMs(settings, this._retryAttempt);
+		const delayMs = retryDelayMs(settings, this._retryAttempt, message);
 
 		this._emit({
 			type: "auto_retry_start",
@@ -3960,7 +3960,7 @@ export class AgentSession {
 		// Keep the failed attempt in raw history while durably omitting it from model projection.
 		this._omitRecoveryAttempt(message);
 
-		// Wait with exponential backoff (abortable)
+		// Keep the wait abortable, including server-requested delays.
 		this._retryAbortController = new AbortController();
 		try {
 			await sleep(delayMs, this._retryAbortController.signal);

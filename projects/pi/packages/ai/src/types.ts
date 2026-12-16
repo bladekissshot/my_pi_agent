@@ -623,6 +623,8 @@ export interface AssistantMessage {
 	stopReason: StopReason;
 	deferred?: DeferredHandle;
 	errorMessage?: string;
+	/** Final HTTP 429, with the server's delay when available. Never contains raw headers. */
+	rateLimit?: { retryAfterMs?: number };
 	rawStopReason?: string;
 	/**
 	 * Provider indication of whether the model explicitly ended its turn.

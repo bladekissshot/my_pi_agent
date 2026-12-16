@@ -1,7 +1,13 @@
 import { getEventListeners } from "node:events";
 import { describe, expect, it, vi } from "vitest";
 import { fauxAssistantMessage } from "../src/providers/faux.ts";
-import { isRetryableAssistantError, type RetryPolicy, retryAssistantCall, retryDelayMs } from "../src/utils/retry.ts";
+import {
+	isRetryableAssistantError,
+	type RetryPolicy,
+	retryAfterMs,
+	retryAssistantCall,
+	retryDelayMs,
+} from "../src/utils/retry.ts";
 
 const openAIExplicitRetryMessage =
 	"An error occurred while processing your request. You can retry your request, or contact us through our help center at help.openai.com if the error persists. Please include the request ID req_******** in your message.";
@@ -188,6 +194,14 @@ describe("provider retry classification", () => {
 		).toBe(true);
 	});
 
+	it("retries a TPM throttle even when its help link points to billing", () => {
+		const errorMessage =
+			'429: {"message":"Rate limit reached on tokens per min (TPM). Please try again in 10.441s. Visit https://platform.openai.com/account/billing."}';
+		const failure = fauxAssistantMessage("", { stopReason: "error", errorMessage });
+		expect(isRetryableAssistantError(failure)).toBe(true);
+		expect(retryDelayMs({ baseDelayMs: 2000 }, 3, failure)).toBe(10441);
+	});
+
 	it("keeps provider limit errors non-retryable", () => {
 		expect(
 			isRetryableAssistantError(
@@ -267,6 +281,8 @@ describe("provider retry classification", () => {
 		'{"type":"error","error":{"type":"invalid_request_error","message":"messages: at least one message is required"}}',
 		// A refusal ends the stream with a finish reason other than `error`.
 		"Provider finish_reason: content_filter",
+		"429: You have no credits remaining. Add credits at https://platform.openai.com/settings/organization/billing/.",
+		"429: billing hard limit reached",
 		// The quota exclusions are checked before the retryable patterns.
 		'{"type":"error","error":{"type":"api_error","message":"Monthly quota exceeded"}}',
 	])("does not retry: %s", (errorMessage) => {
@@ -274,7 +290,36 @@ describe("provider retry classification", () => {
 	});
 });
 
+describe("retryAfterMs", () => {
+	it("honors an HTTP date and a zero millisecond override, and ignores invalid delays", () => {
+		const now = Date.UTC(2026, 11, 13, 13, 37, 0);
+		const clock = vi.spyOn(Date, "now").mockReturnValue(now);
+		try {
+			const headers = new Headers({ "Retry-After": new Date(now + 12000).toUTCString() });
+			expect(retryAfterMs(headers)).toBe(12000);
+			headers.set("retry-after-ms", "0");
+			expect(retryAfterMs(headers)).toBe(0);
+			headers.set("retry-after-ms", "bad");
+			headers.set("retry-after", "-5");
+			expect(retryAfterMs(headers)).toBeUndefined();
+		} finally {
+			clock.mockRestore();
+		}
+	});
+});
+
 describe("retryDelayMs", () => {
+	it.each([
+		["429 Too Many Requests", 2000],
+		["429 Please try again in 250ms.", 250],
+		["429 Please try again in 1m2.5s.", 62500],
+		["429 Please try again in -1s.", 2000],
+		["503 overloaded", 8000],
+	])("uses a fixed fallback only for throttling: %s", (errorMessage, expected) => {
+		const failure = fauxAssistantMessage("", { stopReason: "error", errorMessage });
+		expect(retryDelayMs({ baseDelayMs: 2000, maxAgentDelayMs: 90000 }, 3, failure)).toBe(expected);
+	});
+
 	it("caps agent retry delay", () => {
 		// Regression for #8826.
 		expect(retryDelayMs({ baseDelayMs: 2000 }, 6)).toBe(60000);

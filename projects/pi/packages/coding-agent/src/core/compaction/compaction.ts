@@ -8,6 +8,7 @@
 import type { AgentMessage, StreamFn, ThinkingLevel } from "@earendil-works/pi-agent-core";
 import {
 	contentText,
+	createRateLimitTracker,
 	getCurrentSystemMessage,
 	normalizeContext,
 	type RetryCallbacks,
@@ -632,10 +633,15 @@ export async function completeSummarization(
 		cacheRetention: "none",
 		sessionId: options.sessionId ?? uuidv7(),
 	};
-	const produce = async (): Promise<AssistantMessage> =>
-		streamFn
-			? (await streamFn(model, context, requestOptions)).result()
-			: completeSimple(model, context, requestOptions);
+	const produce = async (): Promise<AssistantMessage> => {
+		const rateLimit = createRateLimitTracker(requestOptions.onResponse);
+		const attempt = { ...requestOptions, onResponse: rateLimit.onResponse };
+		const message = streamFn
+			? await (await streamFn(model, context, attempt)).result()
+			: await completeSimple(model, context, attempt);
+		rateLimit.applyTo(message);
+		return message;
+	};
 	return retryAssistantCall(produce, retry, requestOptions.signal, callbacks);
 }
 

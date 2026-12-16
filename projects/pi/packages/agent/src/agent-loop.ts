@@ -6,6 +6,7 @@
 import {
 	type AssistantMessage,
 	type ClientIdentity,
+	createRateLimitTracker,
 	EventStream,
 	getCurrentTools,
 	getToolStateChanges,
@@ -409,14 +410,21 @@ async function streamAssistantResponse(
 	const resolvedApiKey =
 		(config.getApiKey ? await config.getApiKey(config.model.provider) : undefined) || config.apiKey;
 
+	const rateLimit = createRateLimitTracker(config.onResponse);
 	const response = await streamFunction(config.model, llmContext, {
 		...config,
+		onResponse: rateLimit.onResponse,
 		apiKey: resolvedApiKey,
 		identity: mergeClientIdentity(DEFAULT_AGENT_IDENTITY, config.identity),
 		signal,
 	});
 	// Record the requested level, whichever stream function answered.
-	const result = async () => Object.assign(await response.result(), { thinkingLevel: config.reasoning ?? "off" });
+	const result = async () => {
+		const message = await response.result();
+		rateLimit.applyTo(message);
+		message.thinkingLevel = config.reasoning ?? "off";
+		return message;
+	};
 
 	let partialMessage: AssistantMessage | null = null;
 	let addedPartial = false;

@@ -176,7 +176,7 @@
         },
         "baseDelayMs": {
           "type": "number",
-          "description": "Exponential backoff base delay in milliseconds: 2s, 4s, 8s.",
+          "description": "Fixed fallback delay for rate limits in milliseconds; initial backoff delay for other transient errors.",
           "default": 2000
         },
         "maxAgentDelayMs": {

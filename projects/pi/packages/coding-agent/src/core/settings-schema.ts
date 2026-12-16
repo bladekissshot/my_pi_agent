@@ -57,7 +57,8 @@ const RetrySettingsSchema = Type.Object({
 	maxRetries: Type.Optional(Type.Number({ default: SETTINGS_DEFAULTS.retry.maxRetries })),
 	baseDelayMs: Type.Optional(
 		Type.Number({
-			description: "Exponential backoff base delay in milliseconds: 2s, 4s, 8s.",
+			description:
+				"Fixed fallback delay for rate limits in milliseconds; initial backoff delay for other transient errors.",
 			default: SETTINGS_DEFAULTS.retry.baseDelayMs,
 		}),
 	),

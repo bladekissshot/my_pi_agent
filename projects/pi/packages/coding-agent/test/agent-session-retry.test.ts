@@ -154,6 +154,42 @@ describe("AgentSession retry", () => {
 		expect(created.session.isRetrying).toBe(false);
 	});
 
+	it("continues a throttled turn without user input, preferring HTTP hints over body and fixed delays", async () => {
+		const { session } = await createSession({ maxRetries: 4 });
+		const failures: { headers: Record<string, string>; errorMessage: string }[] = [
+			{ headers: { "Retry-After": "0.012" }, errorMessage: "429 Please try again in 31ms." },
+			{ headers: { "retry-after-ms": "7" }, errorMessage: "slow down" },
+			{
+				headers: {},
+				errorMessage: "429 Rate limit reached. Please try again in 9ms. See https://example.org/billing.",
+			},
+			{ headers: {}, errorMessage: "429 Too Many Requests" },
+		];
+		const delays: number[] = [];
+		let calls = 0;
+		session.agent.streamFunction = async (model, _context, options) => {
+			const stream = createAssistantMessageEventStream();
+			const failure = failures[calls++];
+			if (failure) {
+				await options?.onResponse?.({ status: 429, headers: failure.headers }, model);
+				const error = createAssistantMessage("", { stopReason: "error", errorMessage: failure.errorMessage });
+				stream.push({ type: "error", reason: "error", error });
+			} else {
+				stream.push({ type: "done", reason: "stop", message: createAssistantMessage("Success") });
+			}
+			return stream;
+		};
+		session.subscribe((event) => {
+			if (event.type === "auto_retry_start") delays.push(event.delayMs);
+		});
+
+		await session.prompt("Test");
+
+		expect(delays).toEqual([12, 7, 9, 1]);
+		expect(calls).toBe(5);
+		expect(session.retryAttempt).toBe(0);
+	});
+
 	it("caps agent retry delay", async () => {
 		// Regression for #8826.
 		const created = await createSession({ failCount: 4, maxRetries: 5, maxAgentDelayMs: 5 });

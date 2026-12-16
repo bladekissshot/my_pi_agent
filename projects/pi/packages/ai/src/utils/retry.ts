@@ -1,4 +1,4 @@
-import type { AssistantMessage } from "../types.ts";
+import type { AssistantMessage, SimpleStreamOptions } from "../types.ts";
 
 function buildProviderErrorPattern(patterns: readonly string[]): RegExp {
 	return new RegExp(patterns.join("|"), "i");
@@ -20,7 +20,9 @@ const NON_RETRYABLE_PROVIDER_LIMIT_ERROR_PATTERN = buildProviderErrorPattern([
 	"insufficient_quota",
 	"out of budget",
 	"quota exceeded",
-	"billing",
+	"no credits remaining",
+	// A TPM throttle can include a link to /account/billing. A link is not a billing failure.
+	"(?<!/)billing",
 
 	// Sign in with ChatGPT: the subscription's shared usage limit, which resets
 	// after hours rather than seconds.
@@ -34,6 +36,8 @@ const NON_RETRYABLE_PROVIDER_LIMIT_ERROR_PATTERN = buildProviderErrorPattern([
 	'"code"\\s*:\\s*"?1308(?![0-9])',
 ]);
 
+const RATE_LIMIT_PATTERN = /(?<![a-z0-9])429(?![a-z0-9])|rate.?limit|too many requests|rate increased too quickly/i;
+
 const RETRYABLE_PROVIDER_ERROR_PATTERN = buildProviderErrorPattern([
 	// Generic provider load, HTTP status, and server-side transient failures.
 	"overloaded",
@@ -44,14 +48,11 @@ const RETRYABLE_PROVIDER_ERROR_PATTERN = buildProviderErrorPattern([
 	// A request that waited too long in the provider's queue, e.g. sference's "waited 73.4s in
 	// queue, reaching this model's admission ceiling of 60s; retry after the hinted delay".
 	"admission ceiling",
-	"rate.?limit",
-	"too many requests",
-	// OpenAI 429 `slow_down` (Codex) and Alibaba Qwen throttle wording (#12240, #2952).
-	"rate increased too quickly",
+	RATE_LIMIT_PATTERN.source,
 	// Status codes must not be part of a longer word or number, e.g. a request id or byte count (#11057).
 	// 520, 524 and 525 are Cloudflare's: an unknown error, a timeout, and a failed TLS
 	// handshake between Cloudflare and the provider's origin, usually while it restarts.
-	"(?<![a-z0-9])(?:429|500|502|503|504|520|524|525)(?![a-z0-9])",
+	"(?<![a-z0-9])(?:500|502|503|504|520|524|525)(?![a-z0-9])",
 	// Also matches "The service is temporarily unavailable" (#10965).
 	"service.?(?:is.?)?(?:temporarily.?)?unavailable",
 	// Gateway wording such as "The provider is temporarily unavailable. Retry shortly." (#12227).
@@ -170,7 +171,7 @@ const RETRYABLE_PROVIDER_ERROR_PATTERN = buildProviderErrorPattern([
 ]);
 
 /**
- * Retry policy: bounded attempts with exponential backoff (`baseDelayMs * 2^(attempt-1)`).
+ * Retry policy: bounded attempts with server-directed or fixed waits for throttling and backoff otherwise.
  * `maxAgentDelayMs` caps each computed delay and defaults to 60 seconds.
  * Matches `settings.retry` (`enabled`, `maxRetries`, `baseDelayMs`, `maxAgentDelayMs`) in coding-agent; kept
  * here so the classifier and the policy-driven retry loop live together and stay reusable
@@ -180,7 +181,7 @@ export interface RetryPolicy {
 	enabled: boolean;
 	/** Max retry attempts (0 = no retries). The initial call never counts as a retry. */
 	maxRetries: number;
-	/** Base delay in ms. Per-attempt delay is `baseDelayMs * 2^(attempt-1)` before jitter. */
+	/** Fixed fallback for throttling, initial exponential delay for other transient errors (ms). */
 	baseDelayMs: number;
 	/** Optional cap for agent-level retry delays in ms. Defaults to 60 seconds. */
 	maxAgentDelayMs?: number;
@@ -188,8 +189,51 @@ export interface RetryPolicy {
 
 export const DEFAULT_MAX_AGENT_RETRY_DELAY_MS = 60_000;
 
-export function retryDelayMs(policy: Pick<RetryPolicy, "baseDelayMs" | "maxAgentDelayMs">, attempt: number): number {
-	const delay = policy.baseDelayMs * 2 ** Math.max(0, attempt - 1);
+/** Retry-After accepts seconds or an HTTP date. Some APIs also send a millisecond override. */
+export function retryAfterMs(headers: Headers): number | undefined {
+	const millis = headers.get("retry-after-ms");
+	if (millis && /^\d+(?:\.\d+)?$/.test(millis)) return Math.ceil(Number(millis));
+	const value = headers.get("retry-after");
+	if (!value) return undefined;
+	if (/^\d+(?:\.\d+)?$/.test(value)) return Math.ceil(Number(value) * 1000);
+	// Date.parse also accepts negative numbers and partial numeric strings as dates.
+	if (!/^[a-z]{3}/i.test(value)) return undefined;
+	const date = Date.parse(value);
+	return Number.isFinite(date) ? Math.max(0, date - Date.now()) : undefined;
+}
+
+/** Capture only the last HTTP response of one call, not an intermediate provider retry or a parallel request. */
+export function createRateLimitTracker(onResponse?: SimpleStreamOptions["onResponse"]) {
+	let rateLimit: AssistantMessage["rateLimit"];
+	const handleResponse: NonNullable<SimpleStreamOptions["onResponse"]> = (response, model) => {
+		rateLimit = response.status === 429 ? { retryAfterMs: retryAfterMs(new Headers(response.headers)) } : undefined;
+		return onResponse?.(response, model);
+	};
+	return {
+		onResponse: handleResponse,
+		applyTo(message: AssistantMessage) {
+			if (rateLimit && message.stopReason === "error") message.rateLimit = rateLimit;
+		},
+	};
+}
+
+// Gateways may forward the OpenAI error body but strip Retry-After.
+function bodyRetryDelayMs(text: string): number | undefined {
+	const match = /\btry again in\s+(?:(\d+)m\s*)?(\d+(?:\.\d+)?)\s*(ms|s)\b/i.exec(text);
+	if (!match) return undefined;
+	return Number(match[1] ?? 0) * 60_000 + Math.ceil(Number(match[2]) * (match[3].toLowerCase() === "ms" ? 1 : 1000));
+}
+
+export function retryDelayMs(
+	policy: Pick<RetryPolicy, "baseDelayMs" | "maxAgentDelayMs">,
+	attempt: number,
+	message?: AssistantMessage,
+): number {
+	const text = message?.errorMessage ?? "";
+	const delay =
+		message?.rateLimit || RATE_LIMIT_PATTERN.test(text)
+			? (message?.rateLimit?.retryAfterMs ?? bodyRetryDelayMs(text) ?? policy.baseDelayMs)
+			: policy.baseDelayMs * 2 ** Math.max(0, attempt - 1);
 	const safeDelay = Number.isSafeInteger(delay) ? delay : Number.MAX_SAFE_INTEGER;
 	return Math.min(safeDelay, policy.maxAgentDelayMs ?? DEFAULT_MAX_AGENT_RETRY_DELAY_MS);
 }
@@ -243,7 +287,7 @@ function sleep(ms: number, signal?: AbortSignal): Promise<void> {
  *   too, so callers do not need to care when cancellation happened.
  * - A non-retryable error (per {@link isRetryableAssistantError}, including quota/
  *   billing exhaustion) is returned immediately so deterministic errors fail fast.
- * - Otherwise retries up to `maxRetries` times with exponential backoff, emitting
+ * - Otherwise retries up to `maxRetries` times with the policy delay, emitting
  *   `onRetryScheduled` before each sleep, `onRetryAttemptStart` after each sleep before
  *   the retried call starts, and `onRetryFinished` once at the end (whether the loop
  *   ends in success, exhausted retries, or an aborted backoff).
@@ -284,7 +328,7 @@ export async function retryAssistantCall(
 
 		attempt++;
 		lastRetry = { attempt, errorMessage: response.errorMessage || "Unknown error" };
-		const delayMs = retryDelayMs(policy!, attempt);
+		const delayMs = retryDelayMs(policy!, attempt, response);
 		await callbacks?.onRetryScheduled?.(attempt, maxAttempts, delayMs, lastRetry.errorMessage);
 
 		// Normalize aborts during retry backoff to the same AssistantMessage shape as
@@ -313,8 +357,8 @@ export async function retryAssistantCall(
  * before restarting the assistant turn.
  */
 export function isRetryableAssistantError(message: AssistantMessage): boolean {
-	if (message.stopReason !== "error" || !message.errorMessage) return false;
-	const errorMessage = message.errorMessage;
+	if (message.stopReason !== "error") return false;
+	const errorMessage = message.errorMessage ?? "";
 	if (NON_RETRYABLE_PROVIDER_LIMIT_ERROR_PATTERN.test(errorMessage)) return false;
-	return RETRYABLE_PROVIDER_ERROR_PATTERN.test(errorMessage);
+	return message.rateLimit !== undefined || RETRYABLE_PROVIDER_ERROR_PATTERN.test(errorMessage);
 }
