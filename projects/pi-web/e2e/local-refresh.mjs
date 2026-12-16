@@ -93,7 +93,7 @@ try {
   if (testBuild) {
     assert.equal(next.job.action, 'build-and-restart');
     const registered = helper.readConfig(file);
-    assert.ok(registered.activeRoot.startsWith(config.releaseStore + path.sep));
+    assert.ok(registered.activeRoot.startsWith(await fs.realpath(config.releaseStore) + path.sep));
     assert.equal(registered.activeRoot, registered.targetRoot);
     assert.notEqual(registered.activeRoot, web);
   }

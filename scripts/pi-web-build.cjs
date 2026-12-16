@@ -153,7 +153,18 @@ async function buildLocalRelease({ sourceRoot, releaseStore, jobId, env, log, ac
       throw new Error('The release store must be outside source directories and the running release');
     }
   }
-  validateStore(path.resolve(releaseStore));
+  // Resolve existing ancestors before creating anything. On macOS /var is
+  // /private/var; comparing that alias to canonical source/active paths would
+  // otherwise create an overlapping directory before the second check rejects it.
+  let ancestor = path.resolve(releaseStore);
+  const suffix = [];
+  while (!fs.existsSync(ancestor)) {
+    suffix.unshift(path.basename(ancestor));
+    const parent = path.dirname(ancestor);
+    if (parent === ancestor) throw new Error('The release store has no existing ancestor');
+    ancestor = parent;
+  }
+  validateStore(path.join(fs.realpathSync(ancestor), ...suffix));
   fs.mkdirSync(releaseStore, { recursive: true });
   const store = fs.realpathSync(releaseStore);
   validateStore(store);

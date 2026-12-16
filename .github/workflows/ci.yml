@@ -53,6 +53,16 @@ jobs:
           name: pi-web-e2e-${{ matrix.os }}
           path: projects/pi-web/test-results/e2e
           if-no-files-found: ignore
+  macos-local-refresh:
+    runs-on: macos-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - run: swiftc -typecheck scripts/macos/PiWeb.swift
+      - run: node --test scripts/install-macos-local-refresh.test.mjs scripts/pi-web-runtime.test.mjs scripts/pi-web-build.test.mjs
   windows-desktop-launcher:
     runs-on: windows-latest
     timeout-minutes: 5

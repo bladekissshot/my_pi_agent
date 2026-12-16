@@ -57,7 +57,7 @@ test('snapshots disk source, skips ignored and private paths, and builds separat
   } });
   assert.deepEqual(steps.map(step => step.args), [['scripts/task.mjs', 'bootstrap'], ['scripts/task.mjs', 'build-pi'],
     ['bin/prepare-terminal.js'], ['scripts/task.mjs', 'build-web']]);
-  assert.ok(steps[0].cwd.startsWith(path.join(options.releaseStore, 'build-fixture-')));
+  assert.ok(steps[0].cwd.startsWith(path.join(await fs.realpath(options.releaseStore), 'build-fixture-')));
   assert.equal(steps[2].cwd, root);
   assert.equal(await fs.readFile(path.join(root, 'components/Changed.tsx'), 'utf8'), 'changed without a commit');
   assert.equal(await fs.readFile(path.join(root, 'components/新 功能.tsx'), 'utf8'), 'untracked');

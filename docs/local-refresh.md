@@ -23,6 +23,8 @@
 
 根目录的 `build:web` 为这种完整目录上的 `next start` 跳过 Next 的源码级依赖扫描，仍保留产物追踪、正常编译、类型检查、静态生成及发布后的健康检查。不要把这种产物用于依赖 `.nft.json` 裁剪文件的部署；在 `projects/pi-web` 下直接运行 `npm run build` 仍保留标准追踪。
 
+macOS 的一次性安装、全局命令版本指针及 launchd 注意事项见 [macOS 本地安装说明](macos-local-install.md#在页面内构建并重启)。macOS 必须关闭受管服务的 `KeepAlive` 并保留受管 plist，不能直接套用 Windows 的桌面入口。
+
 外部 Windows PowerShell 中运行（路径为占位示例）：
 
 ```powershell
@@ -49,7 +51,7 @@
 - 所有页面会短暂断开；已保存会话继续保留，未发送草稿依赖浏览器已有草稿持久化。请先结束上传、设置保存和其他文件操作，不要把“重启”当作取消操作的按钮。
 - 临时检查实例和更新服务都会占用短时间的额外内存/CPU。没有编译或在线下载，不会因为点击进入长时间构建。
 - 操作日志和指针备份在 `<agentDir>/pi-web-runtime/`。数据不提交 Git。未通过健康检查的版本不标为成功。
-- 现有 CLI 的 status/stop 仍能识别重启后的服务。此入口不改变 Pi CLI 的安装版本，只重启 Web 和它绑定的 SDK。
+- 现有 CLI 的 status/stop 仍能识别重启后的服务。按钮本身只切换 Web 和它绑定的 SDK；Windows 的独立 Pi CLI 安装不变，macOS 一次性安装器提供的受管 `pi` 命令则跟随同一版 `activeRoot`。
 
 ## 验证
 

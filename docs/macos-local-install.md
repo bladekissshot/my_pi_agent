@@ -42,6 +42,36 @@ pi-web --version
 
 此后 `pi`、`pi-web` 与 Web 内部 SDK 使用同一份本地构建。不要使用 `pi update self`、`pi-web update` 或重新安装 npm 发布包更新这个定制版本；应更新源码、重新构建并验证。
 
+## 在页面内构建并重启
+
+macOS 也支持 **设置 → 应用 → 构建并重启本地版**。它需要一次性接入，不是安装全局 npm 命令后自动启用。已有独立发布目录只要包含本地刷新 API，就可以作为初始版本，不必先手工构建最新版。
+
+先按下一节编译并备份更新桌面启动器，再从外部系统终端执行：
+
+```sh
+# 默认只检查，不写文件或重启服务
+node scripts/install-macos-local-refresh.mjs
+# 核对路径后安装：备份并更新辅助脚本、plist 和两个全局命令链接
+node scripts/install-macos-local-refresh.mjs --apply
+```
+
+默认使用 `~/.pi/agent`、`/opt/homebrew/bin` 和已有桌面服务的 Node.js/端口；源码为本仓库。可用 `--source-root`、`--release-root`、`--agent-dir` 指定可信路径。已有工作目录和服务环境保留；认证、模型、会话和插件设置不改动。
+
+安装器**不构建、不停止、不启动服务**。任务结束后，执行它输出的 `launchctl bootout ... && launchctl bootstrap ...` 命令一次，重新加载 plist；只用 `kickstart` 不会重新加载已经注册的旧配置。此后即可在页面点击构建重启。按钮从本地源码取快照，不会自动 `git pull`；先更新源码，再点击按钮。
+
+macOS 的受管入口关闭 launchd `KeepAlive`，否则旧 Web 退出时会被自动重新拉起，与一次性辅助进程的新服务争抢端口。新服务由辅助进程独立启动并验证，辅助进程随后退出；崩溃时不会有守护进程自动拉起，重新打开桌面入口即可按当前版本指针启动。更新后的桌面启动器保留受管 plist，不会恢复旧启动参数或 `KeepAlive`。
+
+受管 `pi` 和 `pi-web` 命令都读取 `~/.pi/agent/pi-web-runtime/runtime.json` 的 `activeRoot`，因此页面成功更新后，新启动的 CLI 也使用同一版 SDK；已运行的 CLI 仍需退出重开。不要再用 npm 全局安装或自更新覆盖这两个受管命令。旧版本目录与安装备份保留在本机，安装备份包含原始命令链接和 plist；本地记录不提交 Git。
+
+本机隔离验证：
+
+```sh
+node --test scripts/install-macos-local-refresh.test.mjs scripts/pi-web-runtime.test.mjs scripts/pi-web-build.test.mjs
+swiftc -typecheck scripts/macos/PiWeb.swift
+```
+
+测试使用随机端口、临时 agent 目录和独立 launchd label，验证旧服务不被拉起、切换后 CLI 跟随指针以及桌面再次启动，不触碰真实服务。
+
 ## macOS 桌面入口
 
 已验证的启动器源码保存在 `scripts/macos/PiWeb.swift`，供 Apple Silicon 上使用 Homebrew 默认路径 `/opt/homebrew/bin` 的已有安装使用。它只在 macOS 上手动编译，不参与 `bootstrap`、`build:pi`、`build:web` 或 Windows 启动流程。安装 Xcode Command Line Tools 后可构建：

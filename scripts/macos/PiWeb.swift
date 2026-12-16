@@ -53,8 +53,23 @@ final class PiWebLauncher: NSObject, NSApplicationDelegate {
                 "StandardOutPath": logs.appendingPathComponent("server.log").path,
                 "StandardErrorPath": logs.appendingPathComponent("server.log").path
             ]
-            let data = try PropertyListSerialization.data(fromPropertyList: settings, format: .xml, options: 0)
-            try data.write(to: plist, options: .atomic)
+            let refreshConfig = home.appendingPathComponent(".pi/agent/pi-web-runtime/runtime.json")
+            if FileManager.default.fileExists(atPath: refreshConfig.path) {
+                // The managed entry follows the active release. Do not overwrite
+                // its arguments/environment or re-enable KeepAlive after a refresh.
+                let existing = try PropertyListSerialization.propertyList(from: Data(contentsOf: plist), format: nil) as? [String: Any]
+                let config = try JSONSerialization.jsonObject(with: Data(contentsOf: refreshConfig)) as? [String: Any]
+                guard existing?["Label"] as? String == label,
+                      existing?["KeepAlive"] as? Bool == false,
+                      let arguments = existing?["ProgramArguments"] as? [String], arguments.count == 4,
+                      arguments[1] == config?["helperPath"] as? String,
+                      arguments[2] == "start", arguments[3] == refreshConfig.path else {
+                    fail("本地刷新启动配置不匹配，请重新运行 macOS 本地刷新安装器。"); return
+                }
+            } else {
+                let data = try PropertyListSerialization.data(fromPropertyList: settings, format: .xml, options: 0)
+                try data.write(to: plist, options: .atomic)
+            }
             let domain = "gui/\(getuid())"
             if try launchctl(["print", "\(domain)/\(label)"]) == 0 {
                 guard try launchctl(["kickstart", "\(domain)/\(label)"]) == 0 else { fail("无法启动 Pi Web 后台服务。"); return }
